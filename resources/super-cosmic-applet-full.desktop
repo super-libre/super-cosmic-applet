@@ -1,6 +1,6 @@
 [Desktop Entry]
-Name=Super Applet (Full)
-Comment=Super STT and Super TTS panel applet. Full visualization display.
+Name=Super Voice (Full)
+Comment=Super Voice panel applet. Full visualization display.
 Type=Application
 Exec=super-cosmic-applet --side full
 Terminal=false

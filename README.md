@@ -29,7 +29,7 @@ just install     # build, then copy into /usr/local (asks for sudo)
 just uninstall
 ```
 
-Then add "Super Applet" to a panel in COSMIC Settings. Pick Full, or the Left
+Then add "Super Voice" to a panel in COSMIC Settings. Pick Full, or the Left
 and Right halves for either side of the panel's center. Every copy shares one
 set of settings, in `~/.config/super-cosmic-applet/settings.ron`: a change made
 in one popup shows in the others.
@@ -42,7 +42,7 @@ Run every check through `just`:
 just ci          # format, clippy, tests
 just check       # clippy only
 just test
-just run         # run the full applet against the running daemons
+just run         # run the full applet against the running daemon
 ```
 
 The applet takes the daemon's names from Super Voice's registry types crate,

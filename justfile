@@ -2,8 +2,8 @@ applet := 'super-cosmic-applet'
 bin_dir := '/usr/local/bin'
 share_dir := '/usr/local/share'
 
-# Clippy, with the same gate as CI and as Super STT and Super TTS: library and
-# binary, not the tests
+# Clippy, with the same gate as CI and as Super Voice: library and binary,
+# not the tests
 check *args:
     cargo clippy {{ args }} -- -W clippy::pedantic -D warnings -D unused_must_use
 
@@ -100,7 +100,7 @@ package target tag='':
     echo "$tarball"
 
 # Install the applet, its launcher entries and its icon under /usr/local, as
-# the Super STT and Super TTS installers do. Escalates with sudo for the copy.
+# Super Voice's installer does. Escalates with sudo for the copy.
 install: build-release
     sudo install -Dm0755 target/release/{{ applet }} {{ bin_dir }}/{{ applet }}
     for side in full left right; do \
@@ -114,6 +114,6 @@ uninstall:
     sudo rm -f {{ share_dir }}/applications/{{ applet }}-full.desktop {{ share_dir }}/applications/{{ applet }}-left.desktop {{ share_dir }}/applications/{{ applet }}-right.desktop
     sudo rm -f {{ share_dir }}/icons/hicolor/scalable/apps/{{ applet }}.svg
 
-# Run one side against the live panel's daemons, for development
+# Run one side against the running Super Voice daemon, for development
 run side="full":
     cargo run -- --side {{ side }}

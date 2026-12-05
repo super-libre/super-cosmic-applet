@@ -1,7 +1,7 @@
 name: Release
 
-# Publishes a release of the applet for each version tag, which Super STT's
-# and Super TTS's installers then install:
+# Publishes a release of the applet for each version tag, which Super Voice's
+# installer then installs:
 #
 # 1. v0.1.0 publishes a release, with super-cosmic-applet-<triple>.tar.gz.
 # 2. A tag with a prerelease part, like v0.2.0-beta.1, publishes a
