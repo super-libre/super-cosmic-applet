@@ -42,7 +42,7 @@ Run every check through `just`:
 just ci          # format, clippy, tests
 just check       # clippy only
 just test
-just run         # run the full applet against the running daemons
+just run         # run the full applet against the running daemon
 ```
 
 The applet takes the daemon's names from Super Voice's registry types crate,

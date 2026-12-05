@@ -142,7 +142,8 @@ impl RecordingPhase {
     }
 }
 
-/// What Super TTS's daemon is doing with an utterance, as the applet sees it.
+/// What the daemon's text to speech is doing with an utterance, as the applet
+/// sees it.
 ///
 /// Three states, not two, because accepting an utterance and producing audio
 /// for it are separated by however long the backend takes. A remote API can
@@ -155,7 +156,7 @@ pub enum SpeechState {
     Speaking,
 }
 
-/// One event of an utterance from Super TTS's `/events` stream.
+/// One event of an utterance from the daemon's text to speech `/events`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpeechEvent {
     /// `speaking_state`: an utterance was accepted (`true`) or is over
@@ -251,10 +252,10 @@ impl SpeechPhase {
     }
 }
 
-/// A product's activity: Super STT records and then transcribes, Super TTS
-/// synthesizes and then speaks. Either way there is a phase with live audio,
-/// drawn as the visualization, and a phase of waiting, drawn as the working
-/// animation.
+/// A feature's activity: speech to text records and then transcribes, text to
+/// speech synthesizes and then speaks. Either way there is a phase with live
+/// audio, drawn as the visualization, and a phase of waiting, drawn as the
+/// working animation.
 #[derive(Debug)]
 pub enum Phase {
     Recording(RecordingPhase),

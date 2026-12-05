@@ -568,8 +568,8 @@ mod tests {
         applet
     }
 
-    /// Super STT starts recording, or Super TTS starts playing audio: the
-    /// live phase each draws as the visualization.
+    /// Speech to text starts recording, or text to speech starts playing
+    /// audio: the live phase each draws as the visualization.
     fn make_live(applet: &mut TestApplet, product: Feature) {
         match product {
             Stt => applet.daemon(Stt, DaemonMessage::RecordingState(true)),

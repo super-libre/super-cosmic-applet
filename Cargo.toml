@@ -1,9 +1,9 @@
 [package]
     name = "super-cosmic-applet"
-    version = "0.1.1"
+    version = "0.1.2"
     authors = ["Jorge Menjivar <jorge@menjivar.ai>"]
     edition = "2024"
-    description = "COSMIC panel applet for Super STT and Super TTS"
+    description = "COSMIC panel applet for Super Voice"
     repository = "https://github.com/super-libre/super-cosmic-applet"
     license = "GPL-3.0-only"
 
@@ -30,7 +30,7 @@
     # per side per panel. Upstream COSMIC draws the same line: its apps link
     # wgpu, its applets do not.
     #
-    # Pinned by rev, at the same one as Super STT and Super TTS: libcosmic has
+    # Pinned by rev, at the same one as Super Voice: libcosmic has
     # no releases, and a revision far from the installed COSMIC reads a theme
     # directory the desktop no longer writes.
     libcosmic = {
@@ -55,8 +55,8 @@
     # Both must name the SAME super-engine rev: the product crate depends on
     # super-engine-protocol at the rev its workspace pins, and a ProductSpec
     # from one rev is a different type from a ProductSpec of another. Bump the
-    # engine here only together with super-stt's pin, and the super-stt rev
-    # below to a commit that pins the same engine.
+    # engine here only together with super-voice's pin, and the super-voice
+    # rev below to a commit that pins the same engine.
     super-engine-client = {
         git = "https://github.com/super-libre/super-engine",
         rev = "79e3ceace42d9492c60277abfaa4c08b63cf3fdb",
