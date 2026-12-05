@@ -1,5 +1,5 @@
 [Desktop Entry]
-Name=Super Voice (Right Side)
+Name=Super Applet (Right Side)
 Comment=Super Voice panel applet. Right side of the visualization.
 Type=Application
 Exec=super-cosmic-applet --side right
