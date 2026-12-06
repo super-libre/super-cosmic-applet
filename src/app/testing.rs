@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use cosmic::Element;
 
 use super::{DaemonMessage, Message, ProductLink, SuperApplet};
+use crate::clock::Clock;
 use crate::config::{AppletConfig, SETTINGS_FILE};
 use crate::features::Feature;
 use crate::models::theme::VisualizationSide;
@@ -27,7 +28,24 @@ impl TestApplet {
         Self::with_side(installed, VisualizationSide::Full)
     }
 
+    /// An applet in clock mode, with `installed` installed and none of their
+    /// daemons connected yet. Its clock reads Saturday 5 December 2026,
+    /// 14:07:09 UTC, in US English, whatever the machine's clock and locale,
+    /// with COSMIC's default clock settings.
+    pub(crate) fn in_clock_mode(installed: &[Feature]) -> Self {
+        let now = "2026-12-05T14:07:09[UTC]".parse().expect("a valid time");
+        Self::build(
+            installed,
+            VisualizationSide::Full,
+            Some(Clock::new(now, crate::clock::format::english())),
+        )
+    }
+
     pub(crate) fn with_side(installed: &[Feature], side: VisualizationSide) -> Self {
+        Self::build(installed, side, None)
+    }
+
+    fn build(installed: &[Feature], side: VisualizationSide, clock: Option<Clock>) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "super-cosmic-applet-test-{}-{}",
@@ -38,6 +56,7 @@ impl TestApplet {
         let (applet, _) = SuperApplet::with_settings(
             cosmic::app::Core::default(),
             side,
+            clock,
             AppletConfig::default(),
             dir.clone(),
             installed_check(installed),
@@ -70,6 +89,15 @@ impl TestApplet {
 
     pub(crate) fn link(&self, product: Feature) -> &ProductLink {
         self.applet.link(product)
+    }
+
+    /// Clock mode's clock. Panics on a side, which has none.
+    pub(crate) fn clock(&self) -> &Clock {
+        self.applet.clock.as_ref().expect("a clock-mode applet")
+    }
+
+    pub(crate) fn clock_mut(&mut self) -> &mut Clock {
+        self.applet.clock.as_mut().expect("a clock-mode applet")
     }
 
     pub(crate) fn config(&self) -> &AppletConfig {

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Super Applet (Clock)
+Comment=Super Voice panel applet. The time and calendar, and the full visualization while Super Voice is active.
+Type=Application
+Exec=super-cosmic-applet --side clock
+Terminal=false
+Categories=COSMIC;
+Keywords=COSMIC;Iced;Speech;STT;TTS;Super;Clock;Time;Calendar;Date;
+Icon=super-cosmic-applet
+NoDisplay=true
+X-CosmicApplet=true
+X-CosmicHoverPopup=Auto
+X-OverflowPriority=50

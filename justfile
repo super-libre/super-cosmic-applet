@@ -87,7 +87,7 @@ package target tag='':
     trap 'rm -rf "$stage"' EXIT
     chmod 0755 "$stage"
     install -Dm0755 "$bin" "$stage/{{ applet }}"
-    for side in full left right; do
+    for side in full left right clock; do
         install -Dm0644 "resources/{{ applet }}-$side.desktop" "$stage/resources/{{ applet }}-$side.desktop"
     done
     install -Dm0644 'resources/icons/hicolor/scalable/apps/{{ applet }}.svg' \
@@ -103,7 +103,7 @@ package target tag='':
 # Super Voice's installer does. Escalates with sudo for the copy.
 install: build-release
     sudo install -Dm0755 target/release/{{ applet }} {{ bin_dir }}/{{ applet }}
-    for side in full left right; do \
+    for side in full left right clock; do \
       sudo install -Dm0644 resources/{{ applet }}-$side.desktop {{ share_dir }}/applications/{{ applet }}-$side.desktop; \
     done
     sudo install -Dm0644 resources/icons/hicolor/scalable/apps/{{ applet }}.svg {{ share_dir }}/icons/hicolor/scalable/apps/{{ applet }}.svg
@@ -111,7 +111,7 @@ install: build-release
 # Remove what `install` put in place
 uninstall:
     sudo rm -f {{ bin_dir }}/{{ applet }}
-    sudo rm -f {{ share_dir }}/applications/{{ applet }}-full.desktop {{ share_dir }}/applications/{{ applet }}-left.desktop {{ share_dir }}/applications/{{ applet }}-right.desktop
+    sudo rm -f {{ share_dir }}/applications/{{ applet }}-full.desktop {{ share_dir }}/applications/{{ applet }}-left.desktop {{ share_dir }}/applications/{{ applet }}-right.desktop {{ share_dir }}/applications/{{ applet }}-clock.desktop
     sudo rm -f {{ share_dir }}/icons/hicolor/scalable/apps/{{ applet }}.svg
 
 # Run one side against the running Super Voice daemon, for development

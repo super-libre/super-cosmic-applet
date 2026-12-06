@@ -4,6 +4,7 @@ use cosmic::{
     widget::segmented_button::Entity,
 };
 
+use crate::clock::ClockMessage;
 use crate::config::AppletConfig;
 use crate::features::Feature;
 use crate::models::{
@@ -31,13 +32,15 @@ pub enum Message {
     PageTurnTick(Instant),
     /// A popup's surface to open or close, as a dropdown's menu: for
     /// libcosmic to carry out.
-    Surface(cosmic::surface::Action),
+    Surface(cosmic::surface::Action<Message>),
     SetVisualizationTheme(VisualizationTheme),
     /// Pick the working animation style.
     SetWorkingAnimation(WorkingAnimationTheme),
     /// Pick the pair of colors the products draw in.
     SetColorPalette(ColorPalette),
     SetAppletWidth(u32),
+    /// Set clock mode's own visualization length, from its size slider.
+    SetClockWidth(u32),
     /// The size slider was let go.
     AppletWidthSet,
     /// Time passed while the panel shows the applet's size: past the linger,
@@ -50,6 +53,8 @@ pub enum Message {
     SettingsChanged(AppletConfig),
     /// Animation frame tick while a product works (drives the working animation).
     WorkingAnimationTick,
+    /// Something for clock mode's clock or calendar.
+    Clock(ClockMessage),
 }
 
 /// A message about one product's daemon. [`Message::Daemon`] says which.
