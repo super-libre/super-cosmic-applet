@@ -111,11 +111,24 @@ impl ProductLink {
             daemon_state: DaemonConnectionState::Connecting,
             retry_strategy: RetryStrategy::for_initial_connection(),
             restart_counter: 0,
-            phase: match product {
-                Feature::Stt => Phase::Recording(crate::models::state::RecordingPhase::default()),
-                Feature::Tts => Phase::Speech(crate::models::state::SpeechPhase::default()),
-            },
+            phase: Self::idle(product),
         }
+    }
+
+    /// The phase of a product doing nothing.
+    fn idle(product: Feature) -> Phase {
+        match product {
+            Feature::Stt => Phase::Recording(crate::models::state::RecordingPhase::default()),
+            Feature::Tts => Phase::Speech(crate::models::state::SpeechPhase::default()),
+        }
+    }
+
+    /// Forget what the product was doing: its `/events` stream dropped, and
+    /// the events it missed may include the end of it. The daemon does not
+    /// repeat a state on a new stream, so a phase kept across one can stay
+    /// active for good.
+    fn forget_activity(&mut self) {
+        self.phase = Self::idle(self.product);
     }
 
     /// Active, as the panel counts it: connected, and recording, transcribing,

@@ -101,8 +101,9 @@ impl SuperApplet {
             } => self.frequency_bands(product, &bands, total_energy),
             DaemonMessage::Revoked(reason) => self.revoked(product, &reason),
             DaemonMessage::Blocked(reason) => self.blocked(product, reason),
-            DaemonMessage::OtherEvent(_) | DaemonMessage::SubscriptionError(_) => {
-                // Informational only; the subscription task logs its errors.
+            DaemonMessage::SubscriptionError(_) => self.stream_dropped(product),
+            DaemonMessage::OtherEvent(_) => {
+                // Informational only.
                 cosmic_app::Task::none()
             }
         }
@@ -382,6 +383,14 @@ impl SuperApplet {
         cosmic_app::Task::none()
     }
 
+    /// The product's `/events` stream dropped. It reconnects by itself (the
+    /// subscription task logs why), but what it missed meanwhile is lost.
+    fn stream_dropped(&mut self, product: Feature) -> cosmic_app::Task<Message> {
+        self.link_mut(product).forget_activity();
+        self.sync_shown();
+        cosmic_app::Task::none()
+    }
+
     fn revoked(&mut self, product: Feature, reason: &str) -> cosmic_app::Task<Message> {
         warn!(
             "{} revoked the session (reason={reason}); getting a new token",
@@ -390,8 +399,9 @@ impl SuperApplet {
         // Treat like a dropped connection, so the reconnect path gets a new
         // token (another applet process's, or from a fresh /auth/request) and
         // subscribes again.
-        self.link_mut(product).daemon_state =
-            DaemonConnectionState::Error(format!("revoked: {reason}"));
+        let link = self.link_mut(product);
+        link.daemon_state = DaemonConnectionState::Error(format!("revoked: {reason}"));
+        link.forget_activity();
         self.sync_shown();
         cosmic_app::Task::none()
     }
@@ -401,7 +411,9 @@ impl SuperApplet {
             "{} denied the subscription ({reason}); waiting for an explicit retry",
             product.display_name()
         );
-        self.link_mut(product).daemon_state = DaemonConnectionState::Blocked(reason);
+        let link = self.link_mut(product);
+        link.daemon_state = DaemonConnectionState::Blocked(reason);
+        link.forget_activity();
         self.sync_shown();
         cosmic_app::Task::none()
     }
@@ -710,13 +722,60 @@ mod tests {
         #[test]
         fn what_is_only_for_the_log_changes_nothing() {
             let mut applet = connected(&[Stt]);
-            applet
-                .daemon(Stt, DaemonMessage::OtherEvent("subscribed".into()))
-                .daemon(Stt, DaemonMessage::SubscriptionError("stream ended".into()));
+            applet.daemon(Stt, DaemonMessage::OtherEvent("subscribed".into()));
             assert_eq!(
                 applet.link(Stt).daemon_state,
                 DaemonConnectionState::Connected
             );
+        }
+
+        #[test]
+        fn a_dropped_stream_leaves_the_connection_to_the_ping() {
+            let mut applet = connected(&[Stt]);
+            applet.daemon(Stt, DaemonMessage::SubscriptionError("stream ended".into()));
+            assert_eq!(
+                applet.link(Stt).daemon_state,
+                DaemonConnectionState::Connected
+            );
+        }
+
+        /// The events missed while the stream was down include the end of
+        /// whatever was going on, so the phase is not carried over: kept, a
+        /// speech that ended meanwhile stays "speaking" for good, and the
+        /// panel alternates it with every recording after.
+        #[test]
+        fn a_dropped_stream_forgets_what_the_product_was_doing() {
+            for product in [Stt, Tts] {
+                let mut applet = connected(&[Stt, Tts]);
+                make_live(&mut applet, product);
+                assert_eq!(applet.applet.front(), Some(product));
+
+                applet
+                    .daemon(
+                        product,
+                        DaemonMessage::SubscriptionError("stream ended".into()),
+                    )
+                    .connect(product);
+
+                assert!(
+                    !applet.link(product).phase.is_active(),
+                    "{product:?} still active after its stream dropped"
+                );
+                assert_eq!(applet.applet.front(), None);
+            }
+        }
+
+        #[test]
+        fn a_recording_after_a_dropped_speech_stream_is_all_the_panel_shows() {
+            let mut applet = connected(&[Stt, Tts]);
+            make_live(&mut applet, Tts);
+
+            applet
+                .daemon(Tts, DaemonMessage::SubscriptionError("stream ended".into()))
+                .connect(Tts);
+            make_live(&mut applet, Stt);
+
+            assert_eq!(applet.applet.active_products(), vec![Stt]);
         }
 
         #[test]
