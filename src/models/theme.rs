@@ -132,6 +132,37 @@ impl VisualizationSide {
     }
 }
 
+/// How this applet process runs: one of the visualization's sides, with the
+/// icon while nothing is active, or the clock, which gives way to the full
+/// visualization while a product is active. Fixed per desktop entry, by
+/// `--side`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AppletMode {
+    /// A side of the visualization, and the icon when idle.
+    Visualization(VisualizationSide),
+    /// The time, as COSMIC's clock shows it, when idle; the whole
+    /// visualization while a product is active. Its popup opens on the
+    /// calendar.
+    Clock,
+}
+
+impl AppletMode {
+    /// The side the visualization draws: in clock mode, all of it, as the
+    /// Full side does.
+    #[must_use]
+    pub fn visualization_side(&self) -> VisualizationSide {
+        match self {
+            AppletMode::Visualization(side) => side.clone(),
+            AppletMode::Clock => VisualizationSide::Full,
+        }
+    }
+
+    #[must_use]
+    pub fn is_clock(&self) -> bool {
+        matches!(self, AppletMode::Clock)
+    }
+}
+
 /// Where the panel icon sits when visualizations are hidden. Persisted in the
 /// applet config as its snake-case wire id (`start`/`center`/`end`) and mapped
 /// to an iced [`Alignment`] at render time.
@@ -327,6 +358,33 @@ mod working_animation_label_tests {
         assert_eq!(WorkingAnimationTheme::Droplet.pretty_name(), "Droplet");
         assert_eq!(WorkingAnimationTheme::Comet.pretty_name(), "Comet");
         assert_eq!(WorkingAnimationTheme::Dots.pretty_name(), "Dots");
+    }
+}
+
+#[cfg(test)]
+mod applet_mode_tests {
+    use super::{AppletMode, VisualizationSide};
+
+    #[test]
+    fn the_clock_draws_the_whole_visualization() {
+        assert!(AppletMode::Clock.is_clock());
+        assert_eq!(
+            AppletMode::Clock.visualization_side(),
+            VisualizationSide::Full
+        );
+    }
+
+    #[test]
+    fn a_side_draws_its_own_side_and_no_clock() {
+        for side in [
+            VisualizationSide::Full,
+            VisualizationSide::Left,
+            VisualizationSide::Right,
+        ] {
+            let mode = AppletMode::Visualization(side.clone());
+            assert!(!mode.is_clock());
+            assert_eq!(mode.visualization_side(), side);
+        }
     }
 }
 

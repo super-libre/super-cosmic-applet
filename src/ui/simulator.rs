@@ -236,7 +236,12 @@ pub(crate) fn in_popup(
     let sent = messages.iter().map(|m| format!("{m:?}")).collect();
     for message in messages {
         assert!(
-            !matches!(message, Message::LaunchApp | Message::OpenGitHub),
+            !matches!(
+                message,
+                Message::LaunchApp
+                    | Message::OpenGitHub
+                    | Message::Clock(crate::clock::ClockMessage::OpenDateTimeSettings)
+            ),
             "{message:?} would start a process"
         );
         applet.send(message);

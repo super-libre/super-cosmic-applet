@@ -21,6 +21,13 @@
     # the applet can turn off libcosmic's per-redraw `info` line.
     env_logger = "0.11.11"
     futures-util = "0.3.31"
+    # Clock mode's localized date and time, as cosmic-applet-time formats
+    # them: the same crate and data, so the clock reads as the one it
+    # replaces in every locale.
+    icu = { version = "2.1.1", features = ["compiled_data"] }
+    # Clock mode's dates and time zones, as cosmic-applet-time keeps them.
+    # Already in the tree, through env_logger and libcosmic.
+    jiff = "0.2"
     libc = "0.2"
     # No `wgpu`: the applet renders with iced's tiny-skia backend, which draws
     # everything here, the visualization and working-animation canvases
@@ -30,14 +37,17 @@
     # per side per panel. Upstream COSMIC draws the same line: its apps link
     # wgpu, its applets do not.
     #
-    # Pinned by rev, at the same one as Super Voice: libcosmic has
-    # no releases, and a revision far from the installed COSMIC reads a theme
-    # directory the desktop no longer writes.
+    # Pinned by rev: libcosmic has no releases, and a revision far from the
+    # installed COSMIC reads a theme directory the desktop no longer writes.
+    # This is libcosmic's master as of December 2026, newer than the rev
+    # Super Voice pins (ef162b8e, July 2026). The applet shares no types with
+    # libcosmic through Super Voice's crates, so the two pins may differ;
+    # bump them together when it's convenient.
     libcosmic = {
         git = "https://github.com/pop-os/libcosmic.git",
-        rev = "ef162b8e16ba4493e05c169cd56c7b9f77f0fda5",
+        rev = "93eb5d71aa748795465b2ec2e8f3f2f845c967ae",
         default-features = false,
-        features = ["default", "applet", "tokio"],
+        features = ["default", "applet", "applet-token", "tokio"],
     }
     log = "0.4.29"
     # Watches the settings file, so a change in one applet's popup reaches the
@@ -70,6 +80,12 @@
         rev = "c2ed7b6432ba4a72424e9eea23533274527ef0b6",
     }
     tokio = { version = "1.49.0", features = ["macros", "rt-multi-thread", "sync", "time"] }
+    # Clock mode follows the system's time zone (systemd-timedated) and
+    # catches up after a suspend (logind), over the system bus, as
+    # cosmic-applet-time does. The major version libcosmic itself uses, so
+    # it's already in the tree; the two proxies it needs are declared in src/clock/system.rs instead of
+    # pulling in pop-os/dbus-settings-bindings.
+    zbus = { version = "6", default-features = false, features = ["proxy", "tokio"] }
 
 [lints.clippy]
     pedantic = { level = "warn", priority = -1 }

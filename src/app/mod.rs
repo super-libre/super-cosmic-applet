@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+mod clock;
 mod init;
 mod layout;
 pub mod messages;
@@ -26,7 +27,7 @@ use crate::config::AppletConfig;
 use crate::daemon::RetryStrategy;
 use crate::features::Feature;
 use crate::models::state::{DaemonConnectionState, Phase};
-use crate::models::theme::VisualizationSide;
+use crate::models::theme::AppletMode;
 use crate::ui::components::sound_visualization::VisualizationComponent;
 use crate::ui::components::working_animation_component::WorkingAnimationComponent;
 use subscription::{EventsSubscriptionId, PING_INTERVAL_SECS, events_subscription, watch_settings};
@@ -168,6 +169,8 @@ pub struct SuperApplet {
     /// Whether a product is installed: [`Feature::is_installed`], but for a
     /// test.
     is_installed: fn(Feature) -> bool,
+    /// The clock and calendar, in clock mode; `None` on a side.
+    clock: Option<crate::clock::Clock>,
 }
 
 impl SuperApplet {
@@ -187,6 +190,16 @@ impl SuperApplet {
             .collect()
     }
 
+    /// How far the visualization runs along the panel, by `config`: clock
+    /// mode's own length, or the one the sides share.
+    fn visualization_length(&self, config: &AppletConfig) -> u32 {
+        if self.clock.is_some() {
+            config.ui.clock_width
+        } else {
+            config.ui.applet_width
+        }
+    }
+
     /// The product whose activity the panel shows, if any is active.
     fn front(&self) -> Option<Feature> {
         pick_front(&self.active_products(), self.alternate)
@@ -196,14 +209,11 @@ impl SuperApplet {
 impl cosmic::Application for SuperApplet {
     type Message = Message;
     type Executor = cosmic::SingleThreadExecutor;
-    type Flags = VisualizationSide;
+    type Flags = AppletMode;
     const APP_ID: &'static str = "ai.menjivar.super-cosmic-applet";
 
-    fn init(
-        core: cosmic::app::Core,
-        visualization_side: Self::Flags,
-    ) -> (Self, cosmic_app::Task<Self::Message>) {
-        Self::new(core, visualization_side)
+    fn init(core: cosmic::app::Core, mode: Self::Flags) -> (Self, cosmic_app::Task<Self::Message>) {
+        Self::new(core, &mode)
     }
 
     fn core(&self) -> &cosmic::app::Core {
@@ -267,6 +277,7 @@ impl cosmic::Application for SuperApplet {
                     .map(|_| Message::WorkingAnimationTick),
             );
         }
+        subs.extend(self.clock_subscriptions());
         Subscription::batch(subs)
     }
 

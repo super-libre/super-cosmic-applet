@@ -308,9 +308,14 @@ pub enum DaemonConnectionState {
 /// The popup's pages, from the one it opens on to the ones further in.
 #[derive(Debug, Default, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
 pub enum Page {
-    /// Every product's status and every setting, the colors' aside.
+    /// The page the popup opens on. On a side, every product's status and
+    /// every setting, the colors' aside. In clock mode, the calendar, below
+    /// the header.
     #[default]
     Main,
+    /// Clock mode's page for Super Voice: every product's status and every
+    /// setting, which the main page holds on a side.
+    Settings,
     /// The palettes, a page of their own.
     Colors,
 }

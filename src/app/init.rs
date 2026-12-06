@@ -12,7 +12,7 @@ use crate::config::AppletConfig;
 use crate::daemon::ping_daemon;
 use crate::features::Feature;
 use crate::models::palette::ProductColors;
-use crate::models::theme::{IconAlignment, VisualizationSide};
+use crate::models::theme::{AppletMode, IconAlignment, VisualizationSide};
 use crate::ui::components::sound_visualization::VisualizationComponent;
 use crate::ui::components::working_animation_component::WorkingAnimationComponent;
 
@@ -56,24 +56,28 @@ pub(super) fn ping_or_retry(product: Feature) -> cosmic_app::Task<Message> {
 impl SuperApplet {
     pub(super) fn new(
         core: cosmic::app::Core,
-        visualization_side: VisualizationSide,
+        mode: &AppletMode,
     ) -> (Self, cosmic_app::Task<Message>) {
+        let clock = mode.is_clock().then(crate::clock::Clock::system);
         // Shared by every side: only what this one draws is its own.
         Self::with_settings(
             core,
-            visualization_side,
+            mode.visualization_side(),
+            clock,
             AppletConfig::load(),
             AppletConfig::config_dir(),
             Feature::is_installed,
         )
     }
 
-    /// [`Self::new`], given the settings, the directory they save to, and how
-    /// to tell whether a product is installed, so a test can run an applet
-    /// without touching the user's.
+    /// [`Self::new`], given the side the visualization draws, the clock in
+    /// clock mode, the settings, the directory they save to, and how to tell
+    /// whether a product is installed, so a test can run an applet without
+    /// touching the user's, and at a time of its own.
     pub(super) fn with_settings(
         core: cosmic::app::Core,
         visualization_side: VisualizationSide,
+        clock: Option<crate::clock::Clock>,
         config: AppletConfig,
         settings_dir: PathBuf,
         is_installed: fn(Feature) -> bool,
@@ -115,6 +119,7 @@ impl SuperApplet {
             icon_alignment_end,
             settings_dir,
             is_installed,
+            clock,
         };
 
         for link in &applet.links {
