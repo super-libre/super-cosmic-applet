@@ -17,6 +17,13 @@ It shows what each of its two features is doing:
 4. The rest of the time it shows its icon. Click it for settings and each
    feature's status.
 
+It can also stand in for COSMIC's clock. In clock mode it shows the time
+and date the way COSMIC's clock applet does, with that applet's settings
+from COSMIC Settings. While a feature is active, the clock slides away and
+the full visualization slides in, then the clock slides back. Its popup
+opens on the calendar; the gear in its header leads to the status and
+settings.
+
 The applet talks to the Super Voice daemon over its Unix socket, with one
 session for both features.
 
@@ -30,7 +37,8 @@ just uninstall
 ```
 
 Then add "Super Applet" to a panel in COSMIC Settings. Pick Full, or the Left
-and Right halves for either side of the panel's center. Every copy shares one
+and Right halves for either side of the panel's center, or Clock in place of
+COSMIC's own clock. Every copy shares one
 set of settings, in `~/.config/super-cosmic-applet/settings.ron`: a change made
 in one popup shows in the others.
 
@@ -43,6 +51,7 @@ just ci          # format, clippy, tests
 just check       # clippy only
 just test
 just run         # run the full applet against the running daemon
+just run clock   # the same, in clock mode
 ```
 
 The applet takes the daemon's names from Super Voice's registry types crate,

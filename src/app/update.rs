@@ -18,7 +18,16 @@ use crate::models::state::{CycleEvent, DaemonConnectionState, Phase, PhaseChange
 use crate::models::theme::{IconAlignment, VisualizationTheme, WorkingAnimationTheme};
 
 impl SuperApplet {
+    /// Handle `message`. Then, in clock mode, start the panel sliding if the
+    /// message started or ended a product's activity: many can, so it's
+    /// checked after each rather than in each.
     pub(super) fn handle_message(&mut self, message: Message) -> cosmic_app::Task<Message> {
+        let task = self.dispatch(message);
+        self.sync_clock_slide(Instant::now());
+        task
+    }
+
+    fn dispatch(&mut self, message: Message) -> cosmic_app::Task<Message> {
         match message {
             Message::TogglePopup => self.toggle_popup(),
             Message::CloseRequested(id) => self.close_popup(id),
@@ -44,6 +53,7 @@ impl SuperApplet {
             Message::OpenGitHub => Self::open_github(),
             Message::LaunchApp => Self::launch_app(),
             Message::SetAppletWidth(width) => self.set_applet_width(width),
+            Message::SetClockWidth(width) => self.set_clock_width(width),
             Message::AppletWidthSet => {
                 self.size_preview.released(Instant::now());
                 cosmic_app::Task::none()
@@ -65,6 +75,7 @@ impl SuperApplet {
                 }
                 cosmic_app::Task::none()
             }
+            Message::Clock(message) => self.clock_message(message),
         }
     }
 
@@ -127,6 +138,9 @@ impl SuperApplet {
             warn!("Cannot toggle popup: main window ID not available");
             return cosmic_app::Task::none();
         };
+        if let Some(clock) = &mut self.clock {
+            clock.popup_opened();
+        }
         surface_task(surface_action::app_popup::<Self>(
             // Defaults: inherit the blur and corner radii libcosmic derives
             // from the theme for an applet popup.
@@ -134,9 +148,16 @@ impl SuperApplet {
             move |app: &mut Self| {
                 let new_id = window::Id::unique();
                 app.popup.replace(new_id);
-                app.core
-                    .applet
-                    .get_popup_settings(main_window_id, new_id, None, None, None)
+                let mut settings =
+                    app.core
+                        .applet
+                        .get_popup_settings(main_window_id, new_id, None, None, None);
+                // The clock is as wide as its text: the popup hangs from the
+                // whole of it, as COSMIC's clock's does.
+                if let Some(anchor) = app.clock_anchor() {
+                    settings.positioner.anchor_rect = anchor;
+                }
+                settings
             },
             // No dedicated view: libcosmic falls back to `view_window`.
             None,
@@ -435,7 +456,7 @@ impl SuperApplet {
     /// Spawn a fire-and-forget child and reap it in a detached thread, so a
     /// launched helper never lingers as a zombie in the session-long applet.
     /// The exit status doesn't matter; the `wait` only prevents the zombie.
-    fn spawn_detached(cmd: &mut std::process::Command) -> std::io::Result<()> {
+    pub(super) fn spawn_detached(cmd: &mut std::process::Command) -> std::io::Result<()> {
         let mut child = cmd.spawn()?;
         std::thread::spawn(move || {
             let _ = child.wait();
@@ -474,6 +495,14 @@ impl SuperApplet {
     fn set_applet_width(&mut self, width: u32) -> cosmic_app::Task<Message> {
         self.config
             .update_in(&self.settings_dir, |c| c.ui.applet_width = width);
+        self.size_preview.dragged(Instant::now());
+        self.resize_visualization();
+        cosmic_app::Task::none()
+    }
+
+    fn set_clock_width(&mut self, width: u32) -> cosmic_app::Task<Message> {
+        self.config
+            .update_in(&self.settings_dir, |c| c.ui.clock_width = width);
         self.size_preview.dragged(Instant::now());
         self.resize_visualization();
         cosmic_app::Task::none()
@@ -529,7 +558,9 @@ impl SuperApplet {
         if config == self.config {
             return cosmic_app::Task::none();
         }
-        let resized = config.ui.applet_width != self.config.ui.applet_width;
+        // Only a change to the length this applet draws at: the sides
+        // preview theirs together, and the clock its own.
+        let resized = self.visualization_length(&config) != self.visualization_length(&self.config);
         self.config = config;
         let entity = self.icon_alignment_entity(self.config.ui.icon_alignment);
         self.icon_alignment_model.activate(entity);

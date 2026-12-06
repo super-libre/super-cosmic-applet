@@ -33,37 +33,42 @@ pub fn create_applet_settings_section<'a>(params: &PopupContentParams<'a>) -> El
 
     // The settings stack with no gap of their own: each row's padding is
     // the space between two of them, as in COSMIC's own applets.
-    let mut settings_column = column![
-        // Show icon toggle
-        padded_control(
-            row![
-                text::body("Show Icon"),
-                Space::new().width(Length::Fill),
-                toggler(config.ui.show_icon).on_toggle(Message::SetShowIcon)
-            ]
-            .spacing(spacing.space_xs)
-            .align_y(Alignment::Center),
-        ),
-    ]
-    .width(Length::Fill);
+    let mut settings_column = column![].width(Length::Fill);
 
-    // Icon alignment selector (only show if icon is enabled)
-    if config.ui.show_icon {
+    // The icon's settings, on a side. Clock mode shows the clock where a
+    // side shows the icon, so they'd set nothing there.
+    if params.clock.is_none() {
         settings_column = settings_column.push(
+            // Show icon toggle
             padded_control(
-                column![
-                    text::body("Icon Position"),
-                    segmented_control::horizontal(icon_alignment_model)
-                        .on_activate(Message::SetIconAlignmentEntity)
+                row![
+                    text::body("Show Icon"),
+                    Space::new().width(Length::Fill),
+                    toggler(config.ui.show_icon).on_toggle(Message::SetShowIcon)
                 ]
-                .spacing(spacing.space_xxs)
-                .apply(Element::from),
-            )
-            .apply(Element::from),
+                .spacing(spacing.space_xs)
+                .align_y(Alignment::Center),
+            ),
         );
-    }
 
-    settings_column = settings_column.push(section_divider());
+        // Icon alignment selector (only show if icon is enabled)
+        if config.ui.show_icon {
+            settings_column = settings_column.push(
+                padded_control(
+                    column![
+                        text::body("Icon Position"),
+                        segmented_control::horizontal(icon_alignment_model)
+                            .on_activate(Message::SetIconAlignmentEntity)
+                    ]
+                    .spacing(spacing.space_xxs)
+                    .apply(Element::from),
+                )
+                .apply(Element::from),
+            );
+        }
+
+        settings_column = settings_column.push(section_divider());
+    }
 
     // Last, so the toggle sits right above the settings it hides.
     settings_column = settings_column.push(
@@ -81,14 +86,20 @@ pub fn create_applet_settings_section<'a>(params: &PopupContentParams<'a>) -> El
 
     // Visualization size slide (only show if the visualization is enabled)
     if config.ui.show_visualization {
-        // Width slider
+        // Width slider. Clock mode draws the whole visualization where a
+        // side draws half, so its own length runs twice as far.
+        let (width, range, set): (u32, _, fn(u32) -> Message) = if params.clock.is_some() {
+            (config.ui.clock_width, 60..=600, Message::SetClockWidth)
+        } else {
+            (config.ui.applet_width, 60..=300, Message::SetAppletWidth)
+        };
         settings_column = settings_column
             .push(padded_control(
                 column![
                     text::body("Visualization Size"),
                     row![
-                        text::caption(format!("{}px", config.ui.applet_width)),
-                        slider(60..=300, config.ui.applet_width, Message::SetAppletWidth)
+                        text::caption(format!("{width}px")),
+                        slider(range, width, set)
                             .on_release(Message::AppletWidthSet)
                             .width(Length::Fill)
                     ]
@@ -229,6 +240,50 @@ mod settings_section_tests {
         }
     }
 
+    /// Clock mode shows no icon, so it has no icon settings; the
+    /// visualization's are all there.
+    #[test]
+    fn clock_mode_has_no_icon_settings() {
+        let mut applet = TestApplet::in_clock_mode(&[Stt, Tts]);
+        applet
+            .connect(Stt)
+            .connect(Tts)
+            .show_page(crate::models::state::Page::Settings);
+        let texts = popup_texts(&applet);
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t == "Show Icon" || t == "Icon Position")
+        );
+        for label in ["Show Visualization", "Visualization Size", "Colors"] {
+            assert!(texts.iter().any(|t| t == label), "{label:?} in {texts:?}");
+        }
+    }
+
+    /// Clock mode's slider runs to 600px and sets the clock's own length,
+    /// leaving the sides' alone.
+    #[test]
+    fn clock_modes_slider_sets_its_own_length_up_to_600px() {
+        let mut applet = TestApplet::in_clock_mode(&[Stt, Tts]);
+        applet
+            .connect(Stt)
+            .connect(Tts)
+            .show_page(crate::models::state::Page::Settings);
+        assert!(shows(&applet, "240px"), "the default, two halves");
+
+        let sent = in_popup(&mut applet, |ui| {
+            let slider = ui.control_below("Visualization Size");
+            ui.click_at(Point::new(slider.x + slider.width - 1.0, slider.center_y()));
+        });
+
+        assert_eq!(sent, ["SetClockWidth(600)", "AppletWidthSet"]);
+        let width = applet.config().ui.clock_width;
+        assert!(width > 550, "the far end of the slider set {width}px");
+        let saved = applet.saved().expect("saved");
+        assert_eq!(saved.ui.clock_width, width);
+        assert_eq!(saved.ui.applet_width, 120, "the sides' length moved");
+    }
+
     #[test]
     fn the_size_slider_sets_the_visualization_size() {
         let mut applet = connected();
@@ -239,7 +294,15 @@ mod settings_section_tests {
         });
 
         let width = applet.config().ui.applet_width;
-        assert!(width > 250, "the far end of the slider set {width}px");
+        assert!(
+            (250..=300).contains(&width),
+            "the far end of the slider set {width}px"
+        );
+        assert_eq!(
+            applet.saved().expect("saved").ui.clock_width,
+            240,
+            "the clock's length moved"
+        );
         assert_eq!(applet.saved().expect("saved").ui.applet_width, width);
         assert!(shows(&applet, &format!("{width}px")));
     }

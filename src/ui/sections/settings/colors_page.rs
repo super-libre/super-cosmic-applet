@@ -20,11 +20,13 @@ use crate::{
     },
 };
 
-pub fn create_colors_page<'a>(selected: ColorPalette) -> Element<'a, Message> {
+/// The Colors page, whose head leads `back`: to the main page on a side, to
+/// the settings page in clock mode.
+pub fn create_colors_page<'a>(selected: ColorPalette, back: Page) -> Element<'a, Message> {
     let spacing = theme::active().cosmic().spacing;
     // The page's name, as large as the applet's on the main page, behind an
     // arrow back to it.
-    let back = menu_button(
+    let head = menu_button(
         row![
             icon::from_name("go-previous-symbolic").size(16).icon(),
             text("Colors").size(16),
@@ -32,9 +34,9 @@ pub fn create_colors_page<'a>(selected: ColorPalette) -> Element<'a, Message> {
         .spacing(spacing.space_xs)
         .align_y(Alignment::Center),
     )
-    .on_press(Message::ShowPage(Page::Main));
+    .on_press(Message::ShowPage(back));
 
-    column![back, section_divider(), create_palette_picker(selected)]
+    column![head, section_divider(), create_palette_picker(selected)]
         .padding([8, 0])
         .into()
 }
@@ -72,5 +74,21 @@ mod colors_page_tests {
             ui.click("Colors");
         });
         assert_eq!(sent, ["ShowPage(Main)"]);
+    }
+
+    /// In clock mode the colors are reached from the settings page, and
+    /// lead back to it.
+    #[test]
+    fn in_clock_mode_its_head_leads_back_to_the_settings_page() {
+        let mut applet = TestApplet::in_clock_mode(&[Stt, Tts]);
+        applet
+            .connect(Stt)
+            .connect(Tts)
+            .show_page(Page::Settings)
+            .show_page(Page::Colors);
+        let sent = in_popup(&mut applet, |ui| {
+            ui.click("Colors");
+        });
+        assert_eq!(sent, ["ShowPage(Settings)"]);
     }
 }

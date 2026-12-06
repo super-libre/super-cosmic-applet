@@ -55,6 +55,10 @@ pub struct UiConfig {
     /// How far the visualization runs along the panel, in pixels:
     /// its width on a top or bottom panel, its height on a side one.
     pub applet_width: u32,
+    /// The same, for clock mode, which draws the whole visualization where
+    /// a side draws half of it, so it gets room for both: its own setting,
+    /// so the clock's doesn't stretch the sides, which share this file.
+    pub clock_width: u32,
     pub show_visualization: bool, // Whether to show visualizations when recording
 }
 
@@ -64,6 +68,7 @@ impl Default for UiConfig {
             show_icon: true,
             icon_alignment: IconAlignment::End,
             applet_width: 120,        // Default width in pixels
+            clock_width: 240,         // Two halves at their default width
             show_visualization: true, // Default to showing visualizations when recording
         }
     }
@@ -235,6 +240,24 @@ mod settings_file_tests {
         assert_eq!(cfg.ui.show_icon, defaults.ui.show_icon);
         assert_eq!(cfg.ui.icon_alignment, defaults.ui.icon_alignment);
         assert_eq!(cfg.visualization, defaults.visualization);
+    }
+
+    /// Files saved before clock mode have no clock width: the clock takes
+    /// two default halves' worth, and the sides keep theirs.
+    #[test]
+    fn a_file_from_before_clock_mode_gives_the_clock_two_halves() {
+        let (cfg, was_reset) = AppletConfig::parse_or_reset("(ui: (applet_width: 150))");
+        assert!(!was_reset);
+        assert_eq!(cfg.ui.applet_width, 150);
+        assert_eq!(cfg.ui.clock_width, 240);
+    }
+
+    #[test]
+    fn the_clock_width_is_saved_and_read_apart_from_the_sides() {
+        let (cfg, _) = AppletConfig::parse_or_reset("(ui: (applet_width: 100, clock_width: 520))");
+        assert_eq!((cfg.ui.applet_width, cfg.ui.clock_width), (100, 520));
+        let written = ron::to_string(&cfg).expect("serialize");
+        assert_eq!(AppletConfig::parse_or_reset(&written).0, cfg);
     }
 
     #[test]
