@@ -89,7 +89,8 @@ pub enum DaemonMessage {
     /// retry by itself: the popup's "Retry authorization" button restarts it.
     Blocked(String),
     /// The subscription dropped, before or after its handshake. It
-    /// reconnects by itself; this is for the log.
+    /// reconnects by itself, but the product's phase is forgotten: the
+    /// events missed meanwhile may include its end.
     SubscriptionError(String),
     /// Any other event (or a parse failure). Carries the raw event name for
     /// the log.
