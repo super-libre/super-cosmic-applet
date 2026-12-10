@@ -54,6 +54,8 @@ pub enum Activity {
     /// A product's live audio.
     #[default]
     Visualization,
+    /// Dictation's words so far, in place of its live audio.
+    Transcript,
     /// A product's working animation.
     Working,
     /// The box a visualization fills, while its size changes.

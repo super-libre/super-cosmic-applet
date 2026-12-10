@@ -35,6 +35,9 @@ pub struct PopupContentParams<'a> {
     pub popup: Option<cosmic::iced::window::Id>,
     /// The clock and calendar, in clock mode.
     pub clock: Option<&'a Clock>,
+    /// Whether to offer the live transcript: on the Full applet and the
+    /// clock, which draw it. A half would only ever draw its bars.
+    pub offers_live_transcript: bool,
 }
 
 /// The popup: the page `shown`, or while `slide` says the popup is moving

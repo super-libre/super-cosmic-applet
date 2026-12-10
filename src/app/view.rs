@@ -16,6 +16,7 @@ use super::layout::AppletLayout;
 use crate::app::Message;
 use crate::clock::{Activity, Clock, format};
 use crate::models::state::DaemonConnectionState;
+use crate::models::theme::VisualizationSide;
 use crate::ui::components::clock_slide::ClockSlide;
 use crate::ui::views::{PopupContentParams, create_popup};
 
@@ -73,6 +74,7 @@ impl SuperApplet {
     fn activity_box(&self, activity: Activity, layout: &AppletLayout) -> Element<'_, Message> {
         let content: Element<'_, Message> = match activity {
             Activity::Visualization => self.visualization.clone().into(),
+            Activity::Transcript => self.ticker.clone().into(),
             Activity::Working => self.working_animation.clone().into(),
             Activity::SizePreview => container(widget::Space::new())
                 .width(Length::Fill)
@@ -230,6 +232,7 @@ impl SuperApplet {
                 icon_alignment_model: &self.icon_alignment_model,
                 popup: self.popup,
                 clock: self.clock.as_ref(),
+                offers_live_transcript: self.side == VisualizationSide::Full,
             },
             self.pages.shown(),
             self.pages.slide(),
@@ -429,6 +432,57 @@ mod panel_tests {
         assert_eq!(every_click(|| applet.panel()), ["TogglePopup"]);
     }
 
+    fn words(text: &str) -> DaemonMessage {
+        DaemonMessage::PartialTranscript {
+            text: text.into(),
+            source: crate::models::transcript::PreviewSource::Stream,
+        }
+    }
+
+    /// Long past any slide.
+    fn settled() -> Message {
+        Message::TickerTick(Instant::now() + Duration::from_secs(5))
+    }
+
+    /// With the live transcript on, the bars show until the first words,
+    /// which then take their place; transcribing shows the animation.
+    #[test]
+    fn the_words_take_the_bars_place_once_they_arrive() {
+        let mut applet = connected();
+        applet.send(Message::SetLiveTranscript(true));
+        recording(&mut applet);
+        let bars = screenshot(&applet);
+
+        applet.daemon(Stt, words("hello there")).send(settled());
+        let words = screenshot(&applet);
+        assert!(draws_anything(&words));
+        assert_ne!(words, bars, "the words drew the bars");
+        assert_eq!(every_click(|| applet.panel()), ["TogglePopup"]);
+
+        applet
+            .daemon(Stt, DaemonMessage::RecordingState(false))
+            .send(Message::WorkingAnimationTick);
+        let working = screenshot(&applet);
+        assert!(draws_anything(&working));
+        assert_ne!(working, words, "transcribing still drew the words");
+    }
+
+    /// The words change nothing on the panel with the transcript off, or on
+    /// a half, which draws only its bars.
+    #[test]
+    fn words_leave_the_bars_where_they_arent_shown() {
+        use crate::models::theme::VisualizationSide::Left;
+        let mut off = connected();
+        let mut half = TestApplet::with_side(&[Stt, Tts], Left);
+        half.connect(Stt).send(Message::SetLiveTranscript(true));
+        for applet in [&mut off, &mut half] {
+            recording(applet);
+            let bars = screenshot(applet);
+            applet.daemon(Stt, words("hello there")).send(settled());
+            assert_eq!(screenshot(applet), bars);
+        }
+    }
+
     /// How wide what the panel draws is, in pixels.
     fn drawn_width(applet: &TestApplet) -> usize {
         let shot = screenshot(applet);
@@ -619,6 +673,33 @@ mod clock_panel_tests {
             .daemon(Stt, DaemonMessage::TranscribingStopped);
         settle(&mut applet);
         assert_eq!(texts(&applet), ["Dec 5, 2:07 PM"], "the clock is back");
+    }
+
+    /// The words show in the clock's place as the bars do.
+    #[test]
+    fn the_words_show_in_the_clocks_place() {
+        let mut applet = applet();
+        applet.send(Message::SetLiveTranscript(true));
+        record(&mut applet);
+        settle(&mut applet);
+        let bars = Simulator::with_size(applet.panel(), PANEL).screenshot();
+
+        applet.daemon(
+            Stt,
+            DaemonMessage::PartialTranscript {
+                text: "hello there".into(),
+                source: crate::models::transcript::PreviewSource::Window,
+            },
+        );
+        applet.send(Message::TickerTick(
+            Instant::now() + std::time::Duration::from_secs(5),
+        ));
+
+        assert!(texts(&applet).is_empty(), "the clock is back");
+        let words = Simulator::with_size(applet.panel(), PANEL).screenshot();
+        assert!(draws_anything(&words));
+        assert_ne!(words, bars);
+        assert_eq!(every_click(|| applet.panel()), ["TogglePopup"]);
     }
 
     /// Mid-slide both show, each partway, and neither takes a click; at

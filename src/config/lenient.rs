@@ -2,6 +2,7 @@
 //! Reading a setting so that a value the applet doesn't know takes its
 //! default, rather than failing, and resetting, the whole settings file.
 use log::warn;
+use serde::Deserialize as _;
 use serde::de::{self, DeserializeOwned, Deserializer, IntoDeserializer, Visitor};
 use std::fmt;
 
@@ -25,6 +26,30 @@ where
         warn!("Unknown setting {name:?} ({e}); using its default");
         T::default()
     }))
+}
+
+/// A switch, as `true` or `false`, or its default for anything else.
+///
+/// A switch is no enum, so [`variant_or_default`] can't read it, and serde's
+/// own `bool` fails the whole file on a hand-typed `yes`. Whatever RON finds
+/// there is read as RON reads any value; only a `true` or `false` is taken.
+pub fn bool_or_default<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Switch {
+        Set(bool),
+        Other(de::IgnoredAny),
+    }
+    Ok(match Switch::deserialize(deserializer)? {
+        Switch::Set(on) => on,
+        Switch::Other(_) => {
+            warn!("A setting that is on or off is neither; using its default");
+            bool::default()
+        }
+    })
 }
 
 /// A variant's name.
@@ -72,6 +97,33 @@ mod tests {
         assert_eq!(s.theme, VisualizationTheme::default());
         assert_eq!(s.icon_alignment, IconAlignment::default());
         assert_eq!(s.width, 3);
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct Switches {
+        #[serde(default, deserialize_with = "super::bool_or_default")]
+        on: bool,
+        width: u32,
+    }
+
+    #[test]
+    fn ron_reads_a_switch() {
+        let s: Switches = ron::from_str("(on: true, width: 3)").unwrap();
+        assert!(s.on);
+        let s: Switches = ron::from_str("(on: false, width: 3)").unwrap();
+        assert!(!s.on);
+    }
+
+    /// A hand edit's `yes`, or a number, is not a switch: it's off, and the
+    /// rest of the file still reads.
+    #[test]
+    fn a_switch_that_isnt_one_is_off_and_keeps_the_rest() {
+        for value in ["yes", "1", "\"on\"", "Some(true)", "(on: true)"] {
+            let s: Switches = ron::from_str(&format!("(on: {value}, width: 3)"))
+                .unwrap_or_else(|e| panic!("{value}: {e}"));
+            assert!(!s.on, "{value}");
+            assert_eq!(s.width, 3, "{value}");
+        }
     }
 
     /// Only a name gets that far: RON refuses anything else where one goes,

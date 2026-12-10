@@ -13,7 +13,9 @@ use crate::daemon::ping_daemon;
 use crate::features::Feature;
 use crate::models::palette::ProductColors;
 use crate::models::theme::{AppletMode, IconAlignment, VisualizationSide};
+use crate::models::transcript::Transcript;
 use crate::ui::components::sound_visualization::VisualizationComponent;
+use crate::ui::components::ticker::{TickerComponent, panel_text_size};
 use crate::ui::components::working_animation_component::WorkingAnimationComponent;
 
 /// Build the icon-alignment selector and activate the entry for the stored
@@ -36,10 +38,13 @@ fn build_icon_alignment_model(
     (model, start, center, end)
 }
 
-/// Ping `product`'s daemon, reporting a success as connected and a failure
-/// as a retry to schedule.
-pub(super) fn ping_or_retry(product: Feature) -> cosmic_app::Task<Message> {
-    cosmic_app::Task::perform(ping_daemon(product), move |result| {
+/// Ping `product`'s daemon with a token that serves `scopes`, reporting a
+/// success as connected and a failure as a retry to schedule.
+pub(super) fn ping_or_retry(
+    product: Feature,
+    scopes: &'static [&'static str],
+) -> cosmic_app::Task<Message> {
+    cosmic_app::Task::perform(ping_daemon(product, scopes), move |result| {
         cosmic::Action::App(Message::Daemon(
             product,
             match result {
@@ -94,8 +99,13 @@ impl SuperApplet {
             colors,
         );
 
-        let working_animation =
-            WorkingAnimationComponent::new(look.working_animation, visualization_side, colors);
+        let working_animation = WorkingAnimationComponent::new(
+            look.working_animation,
+            visualization_side.clone(),
+            colors,
+        );
+        let mut ticker = TickerComponent::new();
+        ticker.set_text_size(panel_text_size(&core.applet));
 
         let (icon_alignment_model, icon_alignment_start, icon_alignment_center, icon_alignment_end) =
             build_icon_alignment_model(config.ui.icon_alignment);
@@ -111,6 +121,9 @@ impl SuperApplet {
             shown: None,
             visualization,
             working_animation,
+            side: visualization_side,
+            transcript: Transcript::default(),
+            ticker,
             config,
             size_preview: super::SizePreview::default(),
             icon_alignment_model,
@@ -140,7 +153,7 @@ impl SuperApplet {
             .links
             .iter()
             .filter(|l| l.installed)
-            .map(|l| ping_or_retry(l.product))
+            .map(|l| ping_or_retry(l.product, applet.scopes(l.product)))
             .collect::<Vec<_>>();
 
         (applet, cosmic_app::Task::batch(pings))

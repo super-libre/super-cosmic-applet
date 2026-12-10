@@ -9,6 +9,7 @@ use log::{debug, info, warn};
 
 use super::SuperApplet;
 use super::init::ping_or_retry;
+use super::layout::AppletLayout;
 use crate::app::{DaemonMessage, Message};
 use crate::config::AppletConfig;
 use crate::daemon::{RetryStrategy, ping_daemon};
@@ -16,6 +17,8 @@ use crate::features::Feature;
 use crate::models::palette::{ColorPalette, ProductColors};
 use crate::models::state::{CycleEvent, DaemonConnectionState, Phase, PhaseChange, SpeechEvent};
 use crate::models::theme::{IconAlignment, VisualizationTheme, WorkingAnimationTheme};
+use crate::models::transcript::Transcript;
+use crate::ui::components::ticker::panel_text_size;
 
 impl SuperApplet {
     /// Handle `message`. Then, in clock mode, start the panel sliding if the
@@ -65,6 +68,11 @@ impl SuperApplet {
             Message::SetShowIcon(show_icon) => self.set_show_icon(show_icon),
             Message::SetIconAlignmentEntity(entity) => self.set_icon_alignment(entity),
             Message::SetShowVisualizations(show) => self.set_show_visualizations(show),
+            Message::SetLiveTranscript(on) => self.set_live_transcript(on),
+            Message::TickerTick(now) => {
+                self.ticker.tick(now);
+                cosmic_app::Task::none()
+            }
             Message::SettingsChanged(config) => self.settings_changed(config),
             Message::WorkingAnimationTick => {
                 if let Some(elapsed_ms) = self
@@ -99,6 +107,12 @@ impl SuperApplet {
             }
             DaemonMessage::TranscribingStopped => {
                 self.apply_cycle_event(product, CycleEvent::TranscribingStopped)
+            }
+            DaemonMessage::PartialTranscript { text, source } => {
+                self.update_transcript(product, false, |t| t.partial(&text, source))
+            }
+            DaemonMessage::FinalTranscript(text) => {
+                self.update_transcript(product, true, |t| t.finish(&text))
             }
             DaemonMessage::SpeakingState(is_speaking) => {
                 self.apply_speech_event(product, SpeechEvent::SpeakingFlag(is_speaking))
@@ -248,7 +262,7 @@ impl SuperApplet {
             link.retry_strategy = RetryStrategy::for_initial_connection();
             link.daemon_state = DaemonConnectionState::Connecting;
         }
-        ping_or_retry(product)
+        ping_or_retry(product, self.scopes(product))
     }
 
     fn retry_authorization(&mut self, product: Feature) -> cosmic_app::Task<Message> {
@@ -272,6 +286,7 @@ impl SuperApplet {
     fn ping_timeout(&mut self) -> cosmic_app::Task<Message> {
         let mut tasks = Vec::new();
         let is_installed = self.is_installed;
+        let scopes = Feature::ALL.map(|p| self.scopes(p));
         for link in &mut self.links {
             let product = link.product;
             let installed = is_installed(product);
@@ -285,13 +300,13 @@ impl SuperApplet {
                 link.daemon_state = DaemonConnectionState::Connecting;
                 link.retry_strategy = RetryStrategy::for_initial_connection();
                 if installed {
-                    tasks.push(ping_or_retry(product));
+                    tasks.push(ping_or_retry(product, scopes[product as usize]));
                 }
                 continue;
             }
             if link.installed && link.daemon_state == DaemonConnectionState::Connected {
                 tasks.push(cosmic_app::Task::perform(
-                    ping_daemon(product),
+                    ping_daemon(product, scopes[product as usize]),
                     move |result| {
                         cosmic::Action::App(Message::Daemon(
                             product,
@@ -309,11 +324,18 @@ impl SuperApplet {
     }
 
     /// Fold one of speech to text's recording-cycle events into its phase.
+    /// A new take starts the transcript afresh, and the end of one clears
+    /// it.
     fn apply_cycle_event(
         &mut self,
         product: Feature,
         event: CycleEvent,
     ) -> cosmic_app::Task<Message> {
+        let new_take =
+            event == CycleEvent::RecordingFlag(true) && !self.link(product).phase.has_live_audio();
+        if new_take || event == CycleEvent::TranscribingStopped {
+            self.clear_transcript();
+        }
         let change = match &mut self.link_mut(product).phase {
             Phase::Recording(phase) => phase.apply(event),
             Phase::Speech(_) => {
@@ -338,6 +360,45 @@ impl SuperApplet {
             }
         };
         self.after_phase_change(product, change)
+    }
+
+    /// Fold one of the daemon's transcripts into the take's, with `fold`,
+    /// and show the result, every word of it settled when it's the `last`.
+    /// Only dictation has words, and only during a take: one that arrives
+    /// after it ended, as one on its own task can, would otherwise show in
+    /// the next.
+    fn update_transcript(
+        &mut self,
+        product: Feature,
+        last: bool,
+        fold: impl FnOnce(&mut Transcript),
+    ) -> cosmic_app::Task<Message> {
+        if product == Feature::Stt && self.link(product).phase.is_active() {
+            fold(&mut self.transcript);
+            // The box the words are drawn in, as the panel lays it out: the
+            // ticker lays the line out to fit it.
+            let room = AppletLayout::compute(
+                &self.core.applet,
+                self.config.ui.show_visualization,
+                self.visualization_length(&self.config),
+            )
+            .content;
+            // At the clock's size, as the panel has it now.
+            self.ticker
+                .set_text_size(panel_text_size(&self.core.applet));
+            let text = self.transcript.text();
+            if last {
+                self.ticker.finish(text, room, Instant::now());
+            } else {
+                self.ticker.show(text, room, Instant::now());
+            }
+        }
+        cosmic_app::Task::none()
+    }
+
+    fn clear_transcript(&mut self) {
+        self.transcript.clear();
+        self.ticker.clear();
     }
 
     /// Carry out what a phase change leaves for the drawing components, which
@@ -376,10 +437,10 @@ impl SuperApplet {
     /// Give the drawing components the look of the product they draw: the
     /// shared style and animation, in that product's color.
     fn apply_look(&mut self) {
+        let look = &self.config.visualization;
         let Some(product) = self.shown else {
             return;
         };
-        let look = &self.config.visualization;
         let colors = ProductColors::Palette(look.palette, product);
         self.visualization.update_theme(look.theme.clone());
         self.visualization.update_colors(colors);
@@ -564,6 +625,24 @@ impl SuperApplet {
         cosmic_app::Task::none()
     }
 
+    /// Turn the live transcript on or off. The subscriptions follow the
+    /// settings (see `SuperApplet::events_subscription_id`): on, they ask
+    /// for a token that can read the words, which the daemon asks the user
+    /// to allow.
+    fn set_live_transcript(&mut self, on: bool) -> cosmic_app::Task<Message> {
+        self.config
+            .update_in(&self.settings_dir, |c| c.visualization.live_transcript = on);
+        self.forget_words_unless_on();
+        cosmic_app::Task::none()
+    }
+
+    /// With the live transcript off, the applet holds no words.
+    fn forget_words_unless_on(&mut self) {
+        if !self.config.visualization.live_transcript {
+            self.clear_transcript();
+        }
+    }
+
     /// Take the settings another applet saved, as this one takes its own
     /// changes, without saving them back.
     fn settings_changed(&mut self, config: AppletConfig) -> cosmic_app::Task<Message> {
@@ -574,6 +653,7 @@ impl SuperApplet {
         // preview theirs together, and the clock its own.
         let resized = self.visualization_length(&config) != self.visualization_length(&self.config);
         self.config = config;
+        self.forget_words_unless_on();
         let entity = self.icon_alignment_entity(self.config.ui.icon_alignment);
         self.icon_alignment_model.activate(entity);
         self.apply_look();
@@ -1226,6 +1306,214 @@ mod tests {
             applet.send(Message::SettingsChanged(AppletConfig::default()));
 
             assert_eq!(applet.applet.visualization.bands(), &[0.5; 32]);
+        }
+    }
+
+    mod transcript {
+        //! The live transcript: what the take's previews add up to, when it
+        //! starts afresh, and when the panel shows it instead of the bars.
+        use super::*;
+        use crate::clock::Activity;
+        use crate::models::theme::VisualizationSide::{Left, Right};
+        use crate::models::transcript::PreviewSource::{self, Stream, Window};
+
+        fn preview(text: &str, source: PreviewSource) -> DaemonMessage {
+            DaemonMessage::PartialTranscript {
+                text: text.into(),
+                source,
+            }
+        }
+
+        /// An applet with the transcript on, both products connected, and
+        /// a take under way.
+        fn dictating() -> TestApplet {
+            let mut applet = connected(&[Stt, Tts]);
+            applet.send(Message::SetLiveTranscript(true));
+            make_live(&mut applet, Stt);
+            applet
+        }
+
+        fn words(applet: &TestApplet) -> &str {
+            applet.applet.transcript.text()
+        }
+
+        #[test]
+        fn stream_previews_replace_each_other() {
+            let mut applet = dictating();
+            applet
+                .daemon(Stt, preview("hello", Stream))
+                .daemon(Stt, preview("hello my name is", Stream));
+            assert_eq!(words(&applet), "hello my name is");
+            assert_eq!(applet.applet.ticker.text(), "hello my name is");
+        }
+
+        #[test]
+        fn window_previews_are_stitched_together() {
+            let mut applet = dictating();
+            applet
+                .daemon(Stt, preview("hello my name is jorge", Window))
+                .daemon(Stt, preview("name is jorge and i like", Window));
+            assert_eq!(words(&applet), "hello my name is jorge and i like");
+            assert_eq!(applet.applet.ticker.text(), words(&applet));
+        }
+
+        #[test]
+        fn the_final_text_replaces_the_previews() {
+            let mut applet = dictating();
+            applet
+                .daemon(Stt, preview("hello my nam", Window))
+                .daemon(Stt, DaemonMessage::RecordingState(false))
+                .daemon(Stt, DaemonMessage::TranscribingStarted)
+                .daemon(
+                    Stt,
+                    DaemonMessage::FinalTranscript("Hello, my name.".into()),
+                );
+            assert_eq!(words(&applet), "Hello, my name.");
+        }
+
+        /// A take starts with no words, whatever the last one said, and
+        /// the end of transcribing leaves none behind.
+        #[test]
+        fn the_words_clear_when_a_take_starts_and_when_it_is_over() {
+            let mut applet = dictating();
+            applet
+                .daemon(Stt, preview("first take", Stream))
+                .daemon(Stt, DaemonMessage::RecordingState(false))
+                .daemon(Stt, DaemonMessage::TranscribingStarted);
+            assert_eq!(words(&applet), "first take", "kept while transcribing");
+
+            applet.daemon(Stt, DaemonMessage::TranscribingStopped);
+            assert_eq!(words(&applet), "");
+            assert_eq!(applet.applet.ticker.text(), "");
+
+            // A new take while the last still transcribes starts afresh too.
+            applet
+                .daemon(Stt, DaemonMessage::RecordingState(true))
+                .daemon(Stt, preview("second", Window))
+                .daemon(Stt, DaemonMessage::RecordingState(false))
+                .daemon(Stt, DaemonMessage::RecordingState(true));
+            assert_eq!(words(&applet), "");
+        }
+
+        /// The recording flag repeated mid-take is the same take.
+        #[test]
+        fn the_same_take_reported_again_keeps_its_words() {
+            let mut applet = dictating();
+            applet
+                .daemon(Stt, preview("hello", Stream))
+                .daemon(Stt, DaemonMessage::RecordingState(true));
+            assert_eq!(words(&applet), "hello");
+        }
+
+        /// Each topic has its own task, so a preview can land after the take
+        /// ended. It must not show in the next one.
+        #[test]
+        fn a_preview_after_the_take_is_dropped() {
+            let mut applet = dictating();
+            applet
+                .daemon(Stt, DaemonMessage::RecordingState(false))
+                .daemon(Stt, DaemonMessage::TranscribingStopped)
+                .daemon(Stt, preview("late", Stream))
+                .daemon(Stt, DaemonMessage::FinalTranscript("Late.".into()));
+            assert_eq!(words(&applet), "");
+        }
+
+        #[test]
+        fn turning_the_transcript_off_forgets_the_words() {
+            let mut applet = dictating();
+            applet.daemon(Stt, preview("hello", Stream));
+            applet.send(Message::SetLiveTranscript(false));
+            assert_eq!(words(&applet), "");
+
+            applet.send(Message::SetLiveTranscript(true));
+            applet.daemon(Stt, preview("again", Stream));
+            let mut theirs = applet.config().clone();
+            theirs.visualization.live_transcript = false;
+            applet.send(Message::SettingsChanged(theirs));
+            assert_eq!(words(&applet), "", "another applet turned it off");
+        }
+
+        /// The bars until the first words, the words after them, and the
+        /// working animation while the take is transcribed.
+        #[test]
+        fn the_panel_shows_the_bars_then_the_words_then_the_animation() {
+            let mut applet = dictating();
+            assert_eq!(
+                applet.applet.panel_activity(),
+                Some(Activity::Visualization)
+            );
+
+            applet.daemon(Stt, preview("   ", Stream));
+            assert_eq!(
+                applet.applet.panel_activity(),
+                Some(Activity::Visualization),
+                "an empty preview has no words"
+            );
+
+            applet.daemon(Stt, preview("hello", Window));
+            assert_eq!(applet.applet.panel_activity(), Some(Activity::Transcript));
+
+            applet
+                .daemon(Stt, DaemonMessage::RecordingState(false))
+                .daemon(Stt, DaemonMessage::TranscribingStarted);
+            assert_eq!(applet.applet.panel_activity(), Some(Activity::Working));
+        }
+
+        /// Text to speech has no words to show: its turn in front shows its
+        /// bars, and dictation's turn its words.
+        #[test]
+        fn speech_keeps_its_bars() {
+            let mut applet = dictating();
+            applet.daemon(Stt, preview("hello", Stream));
+            make_live(&mut applet, Tts);
+
+            applet.send(Message::AlternateFront);
+            assert_eq!(applet.applet.front(), Some(Tts));
+            assert_eq!(
+                applet.applet.panel_activity(),
+                Some(Activity::Visualization)
+            );
+
+            applet.send(Message::AlternateFront);
+            assert_eq!(applet.applet.panel_activity(), Some(Activity::Transcript));
+        }
+
+        #[test]
+        fn with_the_transcript_off_the_bars_stay() {
+            let mut applet = connected(&[Stt]);
+            make_live(&mut applet, Stt);
+            applet.daemon(Stt, preview("hello", Stream));
+            assert_eq!(
+                applet.applet.panel_activity(),
+                Some(Activity::Visualization)
+            );
+        }
+
+        #[test]
+        fn the_halves_never_show_the_words() {
+            for side in [Left, Right] {
+                let mut applet = TestApplet::with_side(&[Stt], side.clone());
+                applet.connect(Stt).send(Message::SetLiveTranscript(true));
+                make_live(&mut applet, Stt);
+                applet.daemon(Stt, preview("hello", Stream));
+                assert_eq!(
+                    applet.applet.panel_activity(),
+                    Some(Activity::Visualization),
+                    "{side:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_vertical_panel_keeps_its_bars() {
+            let mut applet = dictating();
+            applet.applet.core.applet.anchor =
+                cosmic::applet::cosmic_panel_config::PanelAnchor::Right;
+            applet.daemon(Stt, preview("hello", Stream));
+            assert_eq!(
+                applet.applet.panel_activity(),
+                Some(Activity::Visualization)
+            );
         }
     }
 

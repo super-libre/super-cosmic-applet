@@ -23,11 +23,14 @@ use super_engine_client::widget_subscription::{
 use super::session;
 use crate::features::Feature;
 
-/// `product`'s events, for as long as the stream is polled. It reconnects
-/// with backoff, gets a new token when the daemon refuses the one it has, and
-/// ends only when the user denies the applet a token.
+/// `product`'s events on `topics`, for as long as the stream is polled, with
+/// a token that carries `scopes`. It reconnects with backoff, gets a new
+/// token when the daemon refuses the one it has or finds it short of a
+/// topic's scope, and ends only when the user denies the applet a token.
 pub fn subscribe(
     product: Feature,
+    scopes: &'static [&'static str],
+    topics: &'static [&'static str],
 ) -> impl Stream<Item = WidgetSubscriptionUpdate> + Send + 'static {
     let idle_timeout = DEFAULT_IDLE_TIMEOUT;
     let socket = product.socket_path();
@@ -39,7 +42,7 @@ pub fn subscribe(
             use_exponential_backoff: true,
         };
         loop {
-            let token = match session::token(product).await {
+            let token = match session::token(product, scopes).await {
                 Ok(token) => token,
                 // Asking again would only meet the daemon's cached denial.
                 Err(e) if is_user_denied(&e) => {
@@ -62,13 +65,20 @@ pub fn subscribe(
                 }
             };
 
-            let mut stream = match http_client::events_stream(socket.clone(), &token, product.topics()).await {
+            let mut stream = match http_client::events_stream(socket.clone(), &token, topics).await {
                 Ok(stream) => Box::pin(stream),
-                // `scope_denied` too: the daemon refuses the whole stream when
-                // the token lacks a topic's scope, as a token from before the
-                // applet subscribed to that topic does.
-                Err(e) if e.is_invalid_session() || e.is_scope_denied() => {
+                Err(e) if e.is_invalid_session() => {
                     session::refused(&token);
+                    yield WidgetSubscriptionUpdate::NeedsReauth { reason: e.to_string() };
+                    continue;
+                }
+                // The daemon refuses the whole stream when the token lacks a
+                // topic's scope, as the token from before the live transcript
+                // was turned on lacks the words'. The token still serves the
+                // rest, so it isn't refused: the next one is asked for with
+                // `scopes`, which has it.
+                Err(e) if e.is_scope_denied() => {
+                    session::short_of(&token, scopes);
                     yield WidgetSubscriptionUpdate::NeedsReauth { reason: e.to_string() };
                     continue;
                 }

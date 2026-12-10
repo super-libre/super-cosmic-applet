@@ -23,6 +23,7 @@ use crate::clock::{
     config::{CONFIG_ID, TimeAppletConfig},
     system,
 };
+use crate::features::Feature;
 use crate::models::state::Phase;
 
 /// What opens COSMIC Settings on its date and time page.
@@ -125,12 +126,17 @@ impl SuperApplet {
     /// What the panel shows in place of the icon, or the clock, if
     /// anything: the product in front's live audio or its working
     /// animation, when the user has visualizations on, or the size being
-    /// set.
+    /// set. Dictation's live audio gives way to its words once the first
+    /// of them arrive, when the user has the live transcript on.
     pub(super) fn panel_activity(&self) -> Option<Activity> {
         let front = self.front().map(|p| &self.link(p).phase);
         let show = self.config.ui.show_visualization;
         if show && front.is_some_and(Phase::has_live_audio) {
-            Some(Activity::Visualization)
+            Some(if self.shows_words() {
+                Activity::Transcript
+            } else {
+                Activity::Visualization
+            })
         } else if show && front.is_some_and(Phase::is_working) {
             Some(Activity::Working)
         } else if self.size_preview.showing() {
@@ -138,6 +144,15 @@ impl SuperApplet {
         } else {
             None
         }
+    }
+
+    /// Whether the panel shows dictation's words rather than its audio:
+    /// dictation is in front, this applet reads its words, and some have
+    /// arrived.
+    fn shows_words(&self) -> bool {
+        self.front() == Some(Feature::Stt)
+            && self.reads_transcripts()
+            && !self.transcript.is_empty()
     }
 
     /// In clock mode, slide to what the panel should show: the activity
@@ -228,6 +243,33 @@ mod tests {
         );
         settle(&mut applet);
         assert!(!applet.clock().slide.sliding());
+    }
+
+    /// The words slide in as the visualization does: the clock goes as the
+    /// take starts, the bars give way to the words without a slide, and
+    /// the clock comes back when the take is over.
+    #[test]
+    fn the_transcript_takes_the_visualizations_place_in_the_slide() {
+        let mut applet = applet();
+        applet.send(Message::SetLiveTranscript(true));
+        applet.daemon(Stt, DaemonMessage::RecordingState(true));
+        settle(&mut applet);
+        assert_eq!(applet.clock().activity, Activity::Visualization);
+
+        applet.daemon(
+            Stt,
+            DaemonMessage::PartialTranscript {
+                text: "hello there".into(),
+                source: crate::models::transcript::PreviewSource::Stream,
+            },
+        );
+        assert!(applet.clock().slide.activity() && !applet.clock().slide.sliding());
+        assert_eq!(applet.clock().activity, Activity::Transcript);
+
+        applet
+            .daemon(Stt, DaemonMessage::RecordingState(false))
+            .daemon(Stt, DaemonMessage::TranscribingStopped);
+        assert!(!applet.clock().slide.activity() && applet.clock().slide.sliding());
     }
 
     #[test]

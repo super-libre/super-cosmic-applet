@@ -14,7 +14,7 @@ use crate::{
     app::Message,
     ui::{
         sections::settings::components::visualization_theme::{
-            create_colors_row, create_visualization_theme_selector,
+            create_colors_row, create_live_transcript_toggle, create_visualization_theme_selector,
             create_working_animation_selector,
         },
         views::{PopupContentParams, section_divider},
@@ -111,7 +111,13 @@ pub fn create_applet_settings_section<'a>(params: &PopupContentParams<'a>) -> El
             .push(create_visualization_theme_selector(
                 &config.visualization.theme,
                 params.popup,
-            ))
+            ));
+        if params.offers_live_transcript {
+            settings_column = settings_column.push(create_live_transcript_toggle(
+                config.visualization.live_transcript,
+            ));
+        }
+        settings_column = settings_column
             .push(create_working_animation_selector(
                 config.visualization.working_animation,
                 params.popup,
@@ -129,6 +135,7 @@ mod settings_section_tests {
     use crate::app::testing::TestApplet;
     use crate::features::Feature::{Stt, Tts};
     use crate::models::theme::IconAlignment;
+    use crate::ui::sections::settings::components::visualization_theme::LIVE_TRANSCRIPT;
     use crate::ui::simulator::{in_popup, popup_texts};
     use cosmic::iced::Point;
 
@@ -182,6 +189,54 @@ mod settings_section_tests {
         assert!(at("Loading Animation") < at("Colors"));
     }
 
+    /// The live transcript's switch sits under the style, sends its
+    /// message, and the choice is saved for the other applets.
+    #[test]
+    fn the_live_transcript_switch_turns_it_on_and_saves_it() {
+        let mut applet = connected();
+        let texts = popup_texts(&applet);
+        let at = |label: &str| texts.iter().position(|t| t == label).unwrap();
+        assert!(at("Visualization Style") < at(LIVE_TRANSCRIPT));
+        assert!(at(LIVE_TRANSCRIPT) < at("Loading Animation"));
+        // Just the label: no note under it.
+        assert_eq!(
+            at(LIVE_TRANSCRIPT) + 1,
+            at("Loading Animation"),
+            "{texts:?}"
+        );
+
+        let sent = in_popup(&mut applet, |ui| {
+            ui.click_toggler_of(LIVE_TRANSCRIPT);
+        });
+        assert_eq!(sent, ["SetLiveTranscript(true)"]);
+        assert!(applet.config().visualization.live_transcript);
+        assert!(applet.saved().expect("saved").visualization.live_transcript);
+
+        let sent = in_popup(&mut applet, |ui| {
+            ui.click_toggler_of(LIVE_TRANSCRIPT);
+        });
+        assert_eq!(sent, ["SetLiveTranscript(false)"]);
+        assert!(!applet.saved().expect("saved").visualization.live_transcript);
+    }
+
+    /// The halves only ever draw their bars, so they don't offer it; the
+    /// clock draws the whole, and does.
+    #[test]
+    fn only_the_full_applet_and_the_clock_offer_the_live_transcript() {
+        use crate::models::theme::VisualizationSide::{Left, Right};
+        for side in [Left, Right] {
+            let mut half = TestApplet::with_side(&[Stt, Tts], side.clone());
+            half.connect(Stt);
+            assert!(shows(&half, "Visualization Style"), "{side:?}");
+            assert!(!shows(&half, LIVE_TRANSCRIPT), "{side:?}");
+        }
+        let mut clock = TestApplet::in_clock_mode(&[Stt, Tts]);
+        clock
+            .connect(Stt)
+            .show_page(crate::models::state::Page::Settings);
+        assert!(shows(&clock, LIVE_TRANSCRIPT));
+    }
+
     #[test]
     fn turning_the_icon_off_saves_it_and_hides_its_position() {
         let mut applet = connected();
@@ -209,6 +264,7 @@ mod settings_section_tests {
         for hidden in [
             "Visualization Size",
             "Visualization Style",
+            LIVE_TRANSCRIPT,
             "Loading Animation",
             "Colors",
         ] {
