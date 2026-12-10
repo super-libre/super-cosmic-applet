@@ -16,17 +16,24 @@ use crate::app::{DaemonMessage, Message};
 use crate::config::{AppletConfig, SETTINGS_FILE};
 use crate::daemon::events;
 use crate::features::Feature;
+use crate::models::transcript::PreviewSource;
 use crate::util::f64_to_f32;
 
 /// Interval at which the applet pings each daemon to check its health.
 pub(super) const PING_INTERVAL_SECS: u64 = 5;
 
 /// Keys `Subscription::run_with`, so a product's subscription restarts when
-/// its counter changes and the two features' never collide.
+/// its counter changes and the two features' never collide. It restarts too
+/// when the scopes or topics change, as turning the live transcript on or
+/// off changes them: a running stream keeps the topics it was opened with.
 #[derive(Hash)]
 pub(super) struct EventsSubscriptionId {
     pub(super) product: Feature,
     pub(super) restart_counter: u64,
+    /// The scopes a token it asks for carries.
+    pub(super) scopes: &'static [&'static str],
+    /// The topics it subscribes to.
+    pub(super) topics: &'static [&'static str],
 }
 
 /// Subscribes to one product's `GET /events` SSE stream and forwards each
@@ -38,11 +45,16 @@ pub(super) struct EventsSubscriptionId {
 pub(super) fn events_subscription(
     id: &EventsSubscriptionId,
 ) -> Pin<Box<dyn Stream<Item = Message> + Send>> {
-    let product = id.product;
+    let EventsSubscriptionId {
+        product,
+        scopes,
+        topics,
+        ..
+    } = *id;
     Box::pin(cosmic::iced::stream::channel(
         100,
         async move |mut channel| {
-            let mut updates = Box::pin(events::subscribe(product));
+            let mut updates = Box::pin(events::subscribe(product, scopes, topics));
             info!("{} subscription starting", product.display_name());
             while let Some(update) = updates.next().await {
                 let msg = Message::Daemon(product, subscription_update_to_message(update));
@@ -171,10 +183,21 @@ fn widget_event_to_message(evt: WidgetEvent) -> DaemonMessage {
 
     let p: &Value = &evt.payload;
     let flag = |key: &str| p.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let text = || {
+        p.get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
     match evt.name.as_str() {
         "recording_state" => DaemonMessage::RecordingState(flag("is_recording")),
         "transcribing_started" => DaemonMessage::TranscribingStarted,
         "transcribing_stopped" => DaemonMessage::TranscribingStopped,
+        "partial_stt" => DaemonMessage::PartialTranscript {
+            text: text(),
+            source: PreviewSource::from_wire(p.get("source").and_then(Value::as_str)),
+        },
+        "final_stt" => DaemonMessage::FinalTranscript(text()),
         "speaking_state" => DaemonMessage::SpeakingState(flag("is_speaking")),
         "speech_progress" => DaemonMessage::SpeechProgress {
             spoken_ms: p.get("spoken_ms").and_then(Value::as_u64).unwrap_or(0),
@@ -300,6 +323,46 @@ mod widget_subscription_mapping_tests {
         assert!(matches!(
             event("speech_progress", serde_json::json!({ "spoken_ms": 120 })),
             DaemonMessage::SpeechProgress { spoken_ms: 120 }
+        ));
+    }
+
+    #[test]
+    fn a_preview_maps_with_its_text_and_what_it_spans() {
+        for (wire, source) in [
+            ("stream", PreviewSource::Stream),
+            ("window", PreviewSource::Window),
+        ] {
+            match event(
+                "partial_stt",
+                serde_json::json!({ "text": "hello there", "confidence": 1.0, "source": wire }),
+            ) {
+                DaemonMessage::PartialTranscript { text, source: got } => {
+                    assert_eq!(text, "hello there");
+                    assert_eq!(got, source);
+                }
+                other => panic!("partial_stt must map to PartialTranscript, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_final_text_maps_to_its_message() {
+        assert!(matches!(
+            event(
+                "final_stt",
+                serde_json::json!({ "text": "Hello there.", "confidence": 0.9 })
+            ),
+            DaemonMessage::FinalTranscript(text) if text == "Hello there."
+        ));
+    }
+
+    /// A payload without text is a preview of nothing, which the transcript
+    /// ignores, not a failure to parse.
+    #[test]
+    fn a_preview_without_text_maps_to_empty_text() {
+        assert!(matches!(
+            event("partial_stt", serde_json::json!({ "confidence": 1.0 })),
+            DaemonMessage::PartialTranscript { text, source: PreviewSource::Stream } if text.is_empty()
         ));
     }
 

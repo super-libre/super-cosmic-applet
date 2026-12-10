@@ -25,6 +25,36 @@ pub const APP_NAME: &str = "Super Applet";
 /// meters, `recording_events` for dictation, `playback_events` for speech.
 const SCOPES: &[&str] = &["recording_events", "playback_events", "audio_visualization"];
 
+/// [`SCOPES`], and `global_transcriptions` for the live transcript. The
+/// daemon's consent dialog says what that one gives: "Read live and final
+/// transcription text from every app on this device". So the applet asks
+/// for it only while the user has the transcript on.
+const SCOPES_WITH_TRANSCRIPTS: &[&str] = &[
+    "recording_events",
+    "playback_events",
+    "audio_visualization",
+    "global_transcriptions",
+];
+
+/// Speech to text's topics: the recording cycle, and the microphone's level.
+const STT_TOPICS: &[&str] = &[
+    "recording_state",
+    "frequency_bands",
+    "transcribing_started",
+    "transcribing_stopped",
+];
+
+/// [`STT_TOPICS`], and the words: each preview as it comes, and the take's
+/// final text.
+const STT_TOPICS_WITH_TRANSCRIPTS: &[&str] = &[
+    "recording_state",
+    "frequency_bands",
+    "transcribing_started",
+    "transcribing_stopped",
+    "partial_stt",
+    "final_stt",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Feature {
     Stt,
@@ -50,32 +80,39 @@ impl Feature {
         }
     }
 
-    /// The scopes the applet's token carries. The same for both features: see
-    /// [`SCOPES`].
+    /// The scopes the applet's token carries: [`SCOPES`], and with
+    /// `transcripts`, the one that reads dictation's words too. The same for
+    /// both features, which share the token, and for every applet process,
+    /// whichever of them draws the words: whichever asks first asks for all
+    /// the settings want, so the others find a token that serves them too,
+    /// without a consent dialog of their own.
     #[allow(
         clippy::unused_self,
         reason = "asked of a feature like the rest, though both answer alike"
     )]
-    pub fn scopes(self) -> &'static [&'static str] {
-        SCOPES
+    pub fn scopes(self, transcripts: bool) -> &'static [&'static str] {
+        if transcripts {
+            SCOPES_WITH_TRANSCRIPTS
+        } else {
+            SCOPES
+        }
     }
 
-    /// The `/events` topics the applet subscribes to for this feature.
+    /// The `/events` topics the applet subscribes to for this feature, with
+    /// dictation's words when `transcripts`: only an applet that draws them
+    /// asks for them.
     ///
     /// The microphone's level is `frequency_bands`, the speakers'
     /// `playback_frequency_bands`. Text to speech's `speech_progress` is there
     /// for one transition: an utterance is accepted before any audio exists
     /// for it, and with a remote backend that gap is long enough to look like
     /// a hang. `spoken_ms > 0` is the daemon saying the first audio is playing.
-    pub fn topics(self) -> &'static [&'static str] {
-        match self {
-            Self::Stt => &[
-                "recording_state",
-                "frequency_bands",
-                "transcribing_started",
-                "transcribing_stopped",
-            ],
-            Self::Tts => &[
+    /// Speech has no words to show, so `transcripts` changes only dictation's.
+    pub fn topics(self, transcripts: bool) -> &'static [&'static str] {
+        match (self, transcripts) {
+            (Self::Stt, false) => STT_TOPICS,
+            (Self::Stt, true) => STT_TOPICS_WITH_TRANSCRIPTS,
+            (Self::Tts, _) => &[
                 "speaking_state",
                 "speech_progress",
                 "playback_frequency_bands",
@@ -128,17 +165,85 @@ mod tests {
     #[test]
     fn every_topic_is_granted_by_the_applets_scopes() {
         for product in Feature::ALL {
+            for transcripts in [false, true] {
+                assert_eq!(
+                    super_engine_protocol::scopes::uncovered_topic(
+                        product.spec(),
+                        product.scopes(transcripts),
+                        product.topics(transcripts)
+                    ),
+                    None,
+                    "{} would refuse the subscription, transcripts {transcripts}",
+                    product.display_name()
+                );
+            }
+        }
+    }
+
+    /// An applet that doesn't draw the words, a side's, subscribes without
+    /// them on the token the settings want, which carries them.
+    #[test]
+    fn the_wider_token_grants_the_narrower_topics() {
+        for product in Feature::ALL {
             assert_eq!(
                 super_engine_protocol::scopes::uncovered_topic(
                     product.spec(),
-                    product.scopes(),
-                    product.topics()
+                    product.scopes(true),
+                    product.topics(false)
                 ),
                 None,
-                "{} would refuse the subscription",
+                "{}",
                 product.display_name()
             );
         }
+    }
+
+    /// The token from before the transcript was turned on can't read the
+    /// words. The daemon refuses the subscription that asks for them, which
+    /// is the applet's cue to ask for the wider token.
+    #[test]
+    fn the_narrower_token_does_not_grant_the_words() {
+        assert_eq!(
+            super_engine_protocol::scopes::uncovered_topic(
+                Feature::Stt.spec(),
+                Feature::Stt.scopes(false),
+                Feature::Stt.topics(true)
+            ),
+            Some("partial_stt")
+        );
+    }
+
+    /// Reading every dictation on the machine is asked for only while the
+    /// user has the transcript on, and the words are subscribed to only
+    /// then.
+    #[test]
+    fn the_words_are_asked_for_only_with_the_transcript_on() {
+        for product in Feature::ALL {
+            assert!(!product.scopes(false).contains(&"global_transcriptions"));
+            assert!(product.scopes(true).contains(&"global_transcriptions"));
+            for topic in ["partial_stt", "final_stt"] {
+                assert!(!product.topics(false).contains(&topic));
+            }
+        }
+        for topic in ["partial_stt", "final_stt"] {
+            assert!(Feature::Stt.topics(true).contains(&topic));
+            assert!(
+                !Feature::Tts.topics(true).contains(&topic),
+                "speech has no words"
+            );
+        }
+        // Everything else stays as it was.
+        assert!(
+            Feature::Stt
+                .topics(false)
+                .iter()
+                .all(|t| Feature::Stt.topics(true).contains(t))
+        );
+        assert!(
+            Feature::scopes(Feature::Stt, false)
+                .iter()
+                .all(|s| SCOPES_WITH_TRANSCRIPTS.contains(s))
+        );
     }
 
     /// Both features reach the one daemon with the one token: the same
@@ -150,7 +255,12 @@ mod tests {
         let (stt, tts) = (Feature::Stt.app_id(), Feature::Tts.app_id());
         assert_eq!(stt.name, tts.name);
         assert!(std::ptr::eq(stt.product, tts.product));
-        assert_eq!(Feature::Stt.scopes(), Feature::Tts.scopes());
+        for transcripts in [false, true] {
+            assert_eq!(
+                Feature::Stt.scopes(transcripts),
+                Feature::Tts.scopes(transcripts)
+            );
+        }
     }
 }
 
@@ -206,11 +316,17 @@ mod feature_tests {
     /// microphone for dictation, the speakers for speech.
     #[test]
     fn each_feature_subscribes_to_its_own_activity() {
-        assert!(Feature::Stt.topics().contains(&"recording_state"));
-        assert!(Feature::Stt.topics().contains(&"frequency_bands"));
-        assert!(Feature::Tts.topics().contains(&"speaking_state"));
-        assert!(Feature::Tts.topics().contains(&"playback_frequency_bands"));
-        assert!(!Feature::Tts.topics().contains(&"frequency_bands"));
+        for transcripts in [false, true] {
+            let (stt, tts) = (
+                Feature::Stt.topics(transcripts),
+                Feature::Tts.topics(transcripts),
+            );
+            assert!(stt.contains(&"recording_state"));
+            assert!(stt.contains(&"frequency_bands"));
+            assert!(tts.contains(&"speaking_state"));
+            assert!(tts.contains(&"playback_frequency_bands"));
+            assert!(!tts.contains(&"frequency_bands"));
+        }
     }
 
     /// A directory for one test, removed when it ends.

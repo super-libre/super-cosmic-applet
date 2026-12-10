@@ -17,6 +17,19 @@ It shows what each of its two features is doing:
 4. The rest of the time it shows its icon. Click it for settings and each
    feature's status.
 
+With **Show Live Transcript** on, under **Visualization Style** in the
+popup, the Full applet and clock mode show your words while you dictate,
+in place of the bars, like a caption: each word appears where it will stay,
+and when the line is full it moves over once to make room. The last few
+words show fainter while the speech model may still change them. The words
+are drawn in the panel's text color and font, like the clock. The bars
+show until the first words arrive. The Left and Right halves, and a side
+panel, keep their bars. Turning it on asks Super Voice for permission to
+read transcripts, in its consent dialog. Words arrive only when Super Voice makes live previews:
+with a realtime model, or with **Preview typing** on in Super Voice for
+other models.
+It's off by default.
+
 It can also stand in for COSMIC's clock. In clock mode it shows the time
 and date the way COSMIC's clock applet does, with that applet's settings
 from COSMIC Settings. While a feature is active, the clock slides away and

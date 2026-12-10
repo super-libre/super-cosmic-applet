@@ -3,7 +3,7 @@
 //! panel the applet runs on. Each side is its own process, and each watches
 //! the file (`app::subscription::watch_settings`), so a change made in one
 //! popup shows in all of them.
-use super::lenient::variant_or_default;
+use super::lenient::{bool_or_default, variant_or_default};
 use crate::features::{CLIENT_NAME, Feature};
 use crate::models::palette::ColorPalette;
 use crate::models::theme::{IconAlignment, VisualizationTheme, WorkingAnimationTheme};
@@ -44,6 +44,12 @@ pub struct VisualizationConfig {
     /// The pair of colors the products draw in, one each.
     #[serde(deserialize_with = "variant_or_default")]
     pub palette: ColorPalette,
+    /// Whether dictation shows its words, as a caption, in place of the
+    /// visualization, on the Full applet and in clock mode. Off unless
+    /// asked for: it takes reading every transcript on the machine, which
+    /// the daemon asks the user to allow.
+    #[serde(deserialize_with = "bool_or_default")]
+    pub live_transcript: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -217,6 +223,7 @@ mod settings_file_tests {
             theme: VisualizationTheme::Waveform,
             working_animation: WorkingAnimationTheme::Comet,
             palette: ColorPalette::CitrusAndSea,
+            live_transcript: true,
         };
         cfg.ui.show_icon = false;
         cfg.ui.icon_alignment = IconAlignment::Center;
@@ -307,6 +314,41 @@ mod settings_file_tests {
         assert_eq!(cfg.visualization, VisualizationConfig::default());
         assert!(!cfg.ui.show_icon);
         assert_eq!(cfg.ui.applet_width, 300);
+    }
+
+    /// Reading every dictation takes the user's consent, so the transcript
+    /// is off until they turn it on.
+    #[test]
+    fn the_live_transcript_is_off_by_default() {
+        assert!(!AppletConfig::default().visualization.live_transcript);
+        let (cfg, was_reset) = AppletConfig::parse_or_reset("(ui: (applet_width: 150))");
+        assert!(!was_reset);
+        assert!(
+            !cfg.visualization.live_transcript,
+            "a file from before it turned it on"
+        );
+    }
+
+    #[test]
+    fn the_live_transcript_is_saved_and_read() {
+        let mut cfg = AppletConfig::default();
+        cfg.visualization.live_transcript = true;
+        let written = ron::ser::to_string_pretty(&cfg, Default::default()).expect("serialize");
+        assert!(written.contains("live_transcript: true"), "{written}");
+        assert_eq!(AppletConfig::parse_or_reset(&written), (cfg, false));
+    }
+
+    /// A hand edit that isn't `true` or `false` leaves it off, and the rest
+    /// of the file as it was.
+    #[test]
+    fn a_live_transcript_that_isnt_on_or_off_is_off_without_a_reset() {
+        let (cfg, was_reset) = AppletConfig::parse_or_reset(
+            "(visualization: (live_transcript: yes, palette: Aurora), ui: (applet_width: 150))",
+        );
+        assert!(!was_reset, "one bad value must not cost the whole file");
+        assert!(!cfg.visualization.live_transcript);
+        assert_eq!(cfg.visualization.palette, ColorPalette::Aurora);
+        assert_eq!(cfg.ui.applet_width, 150);
     }
 
     #[test]

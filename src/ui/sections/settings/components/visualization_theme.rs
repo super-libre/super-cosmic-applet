@@ -16,7 +16,7 @@ use cosmic::{
         window,
     },
     theme,
-    widget::{Space, container, dropdown::popup_dropdown, icon, text},
+    widget::{Space, container, dropdown::popup_dropdown, icon, text, toggler},
 };
 
 /// How many palettes a row of swatches holds: the twelve with colors of their
@@ -55,6 +55,24 @@ pub fn create_visualization_theme_selector<'a>(
             |message| message,
         ),
     )
+}
+
+/// The live transcript switch's label.
+pub const LIVE_TRANSCRIPT: &str = "Show Live Transcript";
+
+/// The live transcript's switch.
+pub fn create_live_transcript_toggle<'a>(on: bool) -> Element<'a, Message> {
+    let spacing = theme::active().cosmic().spacing;
+    padded_control(
+        row![
+            text::body(LIVE_TRANSCRIPT),
+            Space::new().width(Length::Fill),
+            toggler(on).on_toggle(Message::SetLiveTranscript),
+        ]
+        .spacing(spacing.space_xs)
+        .align_y(Alignment::Center),
+    )
+    .apply(Element::from)
 }
 
 /// The animation shown while a product transcribes or synthesizes, as a

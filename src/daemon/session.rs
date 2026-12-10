@@ -29,6 +29,15 @@
 //! The token the next login starts from is in super-engine's token file, as
 //! before. That file has no way to say which binary its token is for, so a
 //! process only starts from it while it has never had a token refused.
+//!
+//! What a token is good for depends on the settings: the live transcript
+//! needs a scope the rest of the applet doesn't. A token the daemon finds
+//! short of the scopes a subscription needs is not refused, as a revoked one
+//! is: it still serves everything narrower. The process remembers it is
+//! short of those scopes and asks for a token that has them, while it keeps
+//! presenting the old one where that's enough. So turning the transcript on
+//! asks once, turning it off asks nothing, and a user who declines the
+//! wider token keeps the applet as it was.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, DirBuilder, File, OpenOptions};
@@ -75,6 +84,20 @@ struct Held {
     /// Every token the daemon has refused this process. Tokens are never
     /// reused, so a refused one is never worth presenting again.
     refused: HashSet<String>,
+    /// Tokens the daemon found short of a set of scopes, with that set. Such
+    /// a token still serves a need that doesn't take in the whole set.
+    short: Vec<(String, Vec<String>)>,
+}
+
+impl Held {
+    /// Whether `token` is worth presenting for what needs `scopes`: not
+    /// refused, and not found short of any set of scopes `scopes` takes in.
+    fn serves(&self, token: &str, scopes: &[&str]) -> bool {
+        !self.refused.contains(token)
+            && !self.short.iter().any(|(short, lacking)| {
+                short == token && lacking.iter().all(|s| scopes.contains(&s.as_str()))
+            })
+    }
 }
 
 /// What a process that needs a token does once it holds the lock.
@@ -90,17 +113,26 @@ enum Next {
     Ask,
 }
 
-/// What a process running `exe` does for a token: `before` is the record as
-/// it stood when the process started waiting for the lock, `now` as it stands
-/// under the lock, and `stored` the token in super-engine's token file.
-fn next(exe: &str, before: &Answers, now: &Answers, stored: Option<String>, held: &Held) -> Next {
+/// What a process running `exe` does for a token that serves `scopes`:
+/// `before` is the record as it stood when the process started waiting for
+/// the lock, `now` as it stands under the lock, and `stored` the token in
+/// super-engine's token file.
+fn next(
+    exe: &str,
+    scopes: &[&str],
+    before: &Answers,
+    now: &Answers,
+    stored: Option<String>,
+    held: &Held,
+) -> Next {
     let mine = now.get(exe);
 
-    // A token minted for this binary that this process hasn't seen refused:
-    // the one another process just asked for, usually.
+    // A token minted for this binary that this process hasn't seen refused,
+    // or short of these scopes: the one another process just asked for,
+    // usually.
     if let Some(token) = mine
         .and_then(|a| a.token.as_ref())
-        .filter(|t| !held.refused.contains(*t))
+        .filter(|t| held.serves(t, scopes))
     {
         return Next::Use(token.clone());
     }
@@ -126,6 +158,7 @@ fn next(exe: &str, before: &Answers, now: &Answers, stored: Option<String>, held
     // processes.
     if held.refused.is_empty()
         && let Some(token) = stored
+        && held.serves(&token, scopes)
         && !now
             .iter()
             .any(|(binary, a)| binary != exe && a.token.as_ref() == Some(&token))
@@ -164,13 +197,21 @@ impl Session {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The token to present for a process running `exe`. The daemon is asked,
-    /// through `ask`, only when no process running this binary got a token
-    /// that this process hasn't seen refused. `stored` reads super-engine's
-    /// token file.
+    /// The token this process presents now for what needs `scopes`, if it
+    /// has one.
+    fn current_for(&self, scopes: &[&str]) -> Option<String> {
+        let held = self.held();
+        held.current.clone().filter(|t| held.serves(t, scopes))
+    }
+
+    /// The token to present for what needs `scopes`, in a process running
+    /// `exe`. The daemon is asked, through `ask`, only when no process
+    /// running this binary got a token that this process hasn't seen refused
+    /// or short of `scopes`. `stored` reads super-engine's token file.
     async fn token<Ask, Fut>(
         &self,
         exe: &str,
+        scopes: &[&str],
         stored: impl FnOnce() -> Option<String>,
         ask: Ask,
     ) -> HttpResult<String>
@@ -178,20 +219,20 @@ impl Session {
         Ask: FnOnce() -> Fut,
         Fut: Future<Output = HttpResult<String>>,
     {
-        if let Some(token) = self.held().current.clone() {
+        if let Some(token) = self.current_for(scopes) {
             return Ok(token);
         }
         // Read before any wait, the one for this process's other tasks
         // included, so that every request made during the wait counts as one.
         let before = self.read_answers();
         let _asking = self.asking.lock().await;
-        if let Some(token) = self.held().current.clone() {
+        if let Some(token) = self.current_for(scopes) {
             return Ok(token);
         }
         let _lock = self.lock().await;
         let mut answers = self.read_answers();
 
-        let decision = next(exe, &before, &answers, stored(), &self.held());
+        let decision = next(exe, scopes, &before, &answers, stored(), &self.held());
         match decision {
             Next::Use(token) => {
                 let mut held = self.held();
@@ -214,6 +255,8 @@ impl Session {
                 answer.asked += 1;
                 answer.denied = None;
                 match &result {
+                    // A refusal leaves the token this process had: it still
+                    // serves what it served.
                     Ok(token) => {
                         answer.token = Some(token.clone());
                         self.held().current = Some(token.clone());
@@ -237,6 +280,13 @@ impl Session {
             held.current = None;
         }
         held.refused.insert(token.to_owned());
+    }
+
+    /// The daemon found `token` short of `scopes`: present it only where
+    /// less will do.
+    fn short_of(&self, token: &str, scopes: &[&str]) {
+        let lacking = scopes.iter().map(|s| (*s).to_owned()).collect();
+        self.held().short.push((token.to_owned(), lacking));
     }
 
     /// Wait for the lock and take it. It is held until the file is dropped.
@@ -332,32 +382,36 @@ fn this_binary() -> String {
     )
 }
 
-/// A token for `product`'s daemon. It comes from this process, from another
-/// applet process, or from asking the daemon, which may show a consent popup.
+/// A token for `product`'s daemon that serves `scopes`. It comes from this
+/// process, from another applet process, or from asking the daemon for
+/// `scopes`, which may show a consent popup.
 ///
 /// # Errors
 ///
 /// The daemon refused a token, or couldn't be reached to ask for one.
-pub async fn token(product: Feature) -> HttpResult<String> {
+pub async fn token(product: Feature, scopes: &'static [&'static str]) -> HttpResult<String> {
     SESSION
         .token(
             &this_binary(),
+            scopes,
             || engine_session::load(product.app_id()),
-            || ask(product),
+            || ask(product, scopes),
         )
         .await
 }
 
-/// Ask `product`'s daemon for a token, and store it for the next login.
-async fn ask(product: Feature) -> HttpResult<String> {
-    info!("Asking {} for a session token", product.display_name());
-    let auth = http_client::auth_request(product.socket_path(), APP_NAME, product.scopes()).await?;
-    if let Err(e) = engine_session::save(
-        product.app_id(),
-        &auth.session_token,
-        product.scopes(),
-        &auth.scopes,
-    ) {
+/// Ask `product`'s daemon for a token carrying `scopes`, and store it for the
+/// next login.
+async fn ask(product: Feature, scopes: &'static [&'static str]) -> HttpResult<String> {
+    info!(
+        "Asking {} for a session token for {}",
+        product.display_name(),
+        scopes.join(" ")
+    );
+    let auth = http_client::auth_request(product.socket_path(), APP_NAME, scopes).await?;
+    if let Err(e) =
+        engine_session::save(product.app_id(), &auth.session_token, scopes, &auth.scopes)
+    {
         // This login still has it. The next one starts by asking again.
         warn!("Can't store the session token: {e}");
     }
@@ -369,22 +423,36 @@ pub fn refused(token: &str) {
     SESSION.refused(token);
 }
 
-/// Run `op` with a token, and once more with a new one if the daemon refuses
-/// the first.
+/// The daemon found `token` short of `scopes`: don't present it for them
+/// again, but where less will do.
+pub fn short_of(token: &str, scopes: &[&str]) {
+    SESSION.short_of(token, scopes);
+}
+
+/// Run `op` with a token that serves `scopes`, and once more with a new one
+/// if the daemon refuses the first or finds it short of them.
 ///
 /// # Errors
 ///
 /// `op`'s error, or the error from getting a token.
-pub async fn with_token<T, F, Fut>(product: Feature, op: F) -> HttpResult<T>
+pub async fn with_token<T, F, Fut>(
+    product: Feature,
+    scopes: &'static [&'static str],
+    op: F,
+) -> HttpResult<T>
 where
     F: Fn(String) -> Fut,
     Fut: Future<Output = HttpResult<T>>,
 {
-    let first = token(product).await?;
+    let first = token(product, scopes).await?;
     match op(first.clone()).await {
-        Err(e) if e.is_invalid_session() || e.is_scope_denied() => {
+        Err(e) if e.is_invalid_session() => {
             refused(&first);
-            op(token(product).await?).await
+            op(token(product, scopes).await?).await
+        }
+        Err(e) if e.is_scope_denied() => {
+            short_of(&first, scopes);
+            op(token(product, scopes).await?).await
         }
         result => result,
     }
@@ -399,6 +467,14 @@ mod tests {
 
     const OLD: &str = "/usr/local/bin/super-cosmic-applet (deleted)";
     const NEW: &str = "/usr/local/bin/super-cosmic-applet";
+
+    /// The scopes the applet asks for with the live transcript off, and on.
+    const NARROW: &[&str] = &["recording_events", "playback_events"];
+    const WIDE: &[&str] = &[
+        "recording_events",
+        "playback_events",
+        "global_transcriptions",
+    ];
 
     /// A directory for one test, removed when it ends.
     struct Scratch(PathBuf);
@@ -453,11 +529,27 @@ mod tests {
             self.asked.load(Ordering::SeqCst)
         }
 
-        /// `process`, running `exe`, getting a token.
+        /// `process`, running `exe`, getting a token for the narrower
+        /// scopes.
         async fn token(&self, process: &Session, exe: &str) -> HttpResult<String> {
+            self.token_for(process, exe, NARROW).await
+        }
+
+        /// `process`, running `exe`, getting a token that serves `scopes`.
+        async fn token_for(
+            &self,
+            process: &Session,
+            exe: &str,
+            scopes: &[&str],
+        ) -> HttpResult<String> {
             let stored = self.stored.clone();
             process
-                .token(exe, || stored.lock().unwrap().clone(), || self.ask())
+                .token(
+                    exe,
+                    scopes,
+                    || stored.lock().unwrap().clone(),
+                    || self.ask(),
+                )
                 .await
         }
 
@@ -619,6 +711,98 @@ mod tests {
         assert_eq!(daemon.asked(), 2);
     }
 
+    /// The live transcript turned on: the token the process has is short of
+    /// the scope that reads the words. It asks once, and the new token,
+    /// which carries both, serves everything.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_token_short_of_wider_scopes_asks_once_for_them() {
+        let scratch = Scratch::new("upgrade");
+        let daemon = Daemon::default();
+        let process = scratch.process();
+        let narrow = daemon.token(&process, NEW).await.unwrap();
+
+        process.short_of(&narrow, WIDE);
+        let wide = daemon.token_for(&process, NEW, WIDE).await.unwrap();
+
+        assert_ne!(wide, narrow);
+        assert_eq!(daemon.token_for(&process, NEW, WIDE).await.unwrap(), wide);
+        assert_eq!(daemon.token(&process, NEW).await.unwrap(), wide);
+        assert_eq!(daemon.asked(), 2);
+    }
+
+    /// The panel's processes turn the transcript on together, from the one
+    /// settings file. The one popup serves them all.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn processes_needing_wider_scopes_together_ask_once() {
+        let scratch = Scratch::new("upgrade-together");
+        let daemon = Daemon::default();
+        let processes: Vec<_> = (0..4).map(|_| scratch.process()).collect();
+        assert_eq!(ok(daemon.tokens(&processes, NEW).await), ["T1"; 4]);
+
+        for process in &processes {
+            process.short_of("T1", WIDE);
+        }
+        let wide = join_all(processes.iter().map(|p| daemon.token_for(p, NEW, WIDE))).await;
+
+        assert_eq!(ok(wide), ["T2"; 4]);
+        assert_eq!(daemon.asked(), 2, "one request for the wider token");
+    }
+
+    /// The transcript turned off again: the wider token serves the narrower
+    /// need, so nothing is asked.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn narrower_scopes_take_the_wider_token() {
+        let scratch = Scratch::new("downgrade");
+        let daemon = Daemon::default();
+        let process = scratch.process();
+        let wide = daemon.token_for(&process, NEW, WIDE).await.unwrap();
+
+        assert_eq!(daemon.token(&process, NEW).await.unwrap(), wide);
+        assert_eq!(daemon.asked(), 1);
+    }
+
+    /// The user declined the wider token. The one the process had still
+    /// serves everything but the words, without asking again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_wider_token_declined_leaves_the_narrower_one() {
+        let scratch = Scratch::new("declined");
+        let daemon = Daemon::default();
+        let process = scratch.process();
+        let narrow = daemon.token(&process, NEW).await.unwrap();
+        process.short_of(&narrow, WIDE);
+
+        let declining = Daemon {
+            refuse: Some("user_denied"),
+            ..daemon.clone()
+        };
+        assert!(declining.token_for(&process, NEW, WIDE).await.is_err());
+
+        assert_eq!(daemon.token(&process, NEW).await.unwrap(), narrow);
+        assert_eq!(daemon.asked(), 2);
+    }
+
+    /// A token short of the wider scopes isn't offered for them, from the
+    /// process or from the record; it still is for the narrower ones.
+    #[test]
+    fn a_token_short_of_scopes_serves_only_what_needs_less() {
+        let mut held = Held::default();
+        held.short
+            .push(("T1".into(), WIDE.iter().map(|s| (*s).to_owned()).collect()));
+        assert!(!held.serves("T1", WIDE));
+        assert!(held.serves("T1", NARROW));
+        assert!(held.serves("T2", WIDE));
+
+        let now = answers(&[(NEW, granted(1, "T1"))]);
+        assert_eq!(
+            next(NEW, WIDE, &now, &now, Some("T1".into()), &held),
+            Next::Ask
+        );
+        assert_eq!(
+            next(NEW, NARROW, &now, &now, None, &held),
+            Next::Use("T1".into())
+        );
+    }
+
     /// A refusal that arrives after the task that saw it first already got
     /// the next token leaves that token alone.
     #[test]
@@ -662,8 +846,8 @@ mod tests {
 
     fn refused(tokens: &[&str]) -> Held {
         Held {
-            current: None,
             refused: tokens.iter().map(|t| (*t).to_owned()).collect(),
+            ..Held::default()
         }
     }
 
@@ -671,7 +855,7 @@ mod tests {
     fn a_token_another_process_got_for_this_binary_is_used() {
         let now = answers(&[(NEW, granted(1, "T1"))]);
         assert_eq!(
-            next(NEW, &Answers::new(), &now, None, &refused(&["T0"])),
+            next(NEW, NARROW, &Answers::new(), &now, None, &refused(&["T0"])),
             Next::Use("T1".into())
         );
     }
@@ -680,7 +864,14 @@ mod tests {
     fn a_token_this_process_saw_refused_is_not_used_again() {
         let now = answers(&[(NEW, granted(1, "T1"))]);
         assert_eq!(
-            next(NEW, &now, &now, Some("T1".into()), &refused(&["T1"])),
+            next(
+                NEW,
+                NARROW,
+                &now,
+                &now,
+                Some("T1".into()),
+                &refused(&["T1"])
+            ),
             Next::Ask
         );
     }
@@ -692,6 +883,7 @@ mod tests {
         assert_eq!(
             next(
                 NEW,
+                NARROW,
                 &Answers::new(),
                 &now,
                 Some("T1".into()),
@@ -706,6 +898,7 @@ mod tests {
         assert_eq!(
             next(
                 NEW,
+                NARROW,
                 &Answers::new(),
                 &Answers::new(),
                 Some("T0".into()),
@@ -722,6 +915,7 @@ mod tests {
         assert_eq!(
             next(
                 NEW,
+                NARROW,
                 &Answers::new(),
                 &Answers::new(),
                 Some("T5".into()),
@@ -736,7 +930,7 @@ mod tests {
         let before = answers(&[(NEW, granted(1, "T1"))]);
         let now = answers(&[(NEW, denied(2, "user_dismissed"))]);
         assert_eq!(
-            next(NEW, &before, &now, None, &refused(&["T1"])),
+            next(NEW, NARROW, &before, &now, None, &refused(&["T1"])),
             Next::Refused("user_dismissed".into())
         );
     }
@@ -744,14 +938,17 @@ mod tests {
     #[test]
     fn a_refusal_from_before_the_wait_is_not() {
         let now = answers(&[(NEW, denied(2, "user_dismissed"))]);
-        assert_eq!(next(NEW, &now, &now, None, &refused(&["T1"])), Next::Ask);
+        assert_eq!(
+            next(NEW, NARROW, &now, &now, None, &refused(&["T1"])),
+            Next::Ask
+        );
     }
 
     #[test]
     fn another_binarys_refusal_is_not_this_ones() {
         let now = answers(&[(OLD, denied(1, "user_denied"))]);
         assert_eq!(
-            next(NEW, &Answers::new(), &now, None, &refused(&["T0"])),
+            next(NEW, NARROW, &Answers::new(), &now, None, &refused(&["T0"])),
             Next::Ask
         );
     }

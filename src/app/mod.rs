@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 mod clock;
 mod init;
-mod layout;
+pub(crate) mod layout;
 pub mod messages;
 mod pages;
 mod subscription;
@@ -23,12 +23,15 @@ use cosmic::{
 
 pub use messages::*;
 
+use crate::clock::Activity;
 use crate::config::AppletConfig;
 use crate::daemon::RetryStrategy;
 use crate::features::Feature;
 use crate::models::state::{DaemonConnectionState, Phase};
-use crate::models::theme::AppletMode;
+use crate::models::theme::{AppletMode, VisualizationSide};
+use crate::models::transcript::Transcript;
 use crate::ui::components::sound_visualization::VisualizationComponent;
+use crate::ui::components::ticker::TickerComponent;
 use crate::ui::components::working_animation_component::WorkingAnimationComponent;
 use subscription::{EventsSubscriptionId, PING_INTERVAL_SECS, events_subscription, watch_settings};
 
@@ -168,6 +171,14 @@ pub struct SuperApplet {
     shown: Option<Feature>,
     visualization: VisualizationComponent,
     working_animation: WorkingAnimationComponent,
+    /// Which part of the visualization this applet draws: all of it in
+    /// clock mode.
+    side: VisualizationSide,
+    /// The words of the dictation under way, while the live transcript is
+    /// on and this applet draws it.
+    transcript: Transcript,
+    /// The live transcript, drawn.
+    ticker: TickerComponent,
     config: AppletConfig,
     /// Whether the panel shows the visualization's box while nothing fills
     /// it, because its size is changing.
@@ -217,6 +228,38 @@ impl SuperApplet {
     fn front(&self) -> Option<Feature> {
         pick_front(&self.active_products(), self.alternate)
     }
+
+    /// The scopes `product`'s token carries, by the settings: the same in
+    /// every applet process, whatever it draws. See [`Feature::scopes`].
+    fn scopes(&self, product: Feature) -> &'static [&'static str] {
+        product.scopes(self.config.visualization.live_transcript)
+    }
+
+    /// Whether this applet would draw dictation's words: the Full applet
+    /// and the clock, on a top or bottom panel. A half draws half the bars,
+    /// and half a line of text says nothing; down a side panel, a line of
+    /// text has no room.
+    fn draws_transcripts(&self) -> bool {
+        self.side == VisualizationSide::Full && self.core.applet.is_horizontal()
+    }
+
+    /// Whether this applet subscribes to dictation's words: it would draw
+    /// them, and the user has the live transcript on. Only then does the
+    /// daemon send it any.
+    fn reads_transcripts(&self) -> bool {
+        self.config.visualization.live_transcript && self.draws_transcripts()
+    }
+
+    /// The `/events` subscription for `link`'s product, keyed so that it
+    /// restarts when what it asks for changes.
+    fn events_subscription_id(&self, link: &ProductLink) -> EventsSubscriptionId {
+        EventsSubscriptionId {
+            product: link.product,
+            restart_counter: link.restart_counter,
+            scopes: self.scopes(link.product),
+            topics: link.product.topics(self.reads_transcripts()),
+        }
+    }
 }
 
 impl cosmic::Application for SuperApplet {
@@ -246,15 +289,7 @@ impl cosmic::Application for SuperApplet {
             .links
             .iter()
             .filter(|l| l.installed)
-            .map(|l| {
-                Subscription::run_with(
-                    EventsSubscriptionId {
-                        product: l.product,
-                        restart_counter: l.restart_counter,
-                    },
-                    events_subscription,
-                )
-            })
+            .map(|l| Subscription::run_with(self.events_subscription_id(l), events_subscription))
             .collect();
         subs.push(
             cosmic::iced::time::every(Duration::from_secs(PING_INTERVAL_SECS))
@@ -275,6 +310,19 @@ impl cosmic::Application for SuperApplet {
             subs.push(
                 cosmic::iced::time::every(Duration::from_millis(16)).map(Message::PageTurnTick),
             );
+        }
+        if self.panel_activity() == Some(Activity::Transcript) {
+            if self.ticker.moving() {
+                // Every frame, while words fade in or the line moves over.
+                subs.push(
+                    cosmic::iced::time::every(Duration::from_millis(16)).map(Message::TickerTick),
+                );
+            } else if self.ticker.waiting() {
+                // Now and then, for tentative words to settle after a pause.
+                subs.push(
+                    cosmic::iced::time::every(Duration::from_millis(250)).map(Message::TickerTick),
+                );
+            }
         }
         if self.size_preview.showing() {
             subs.push(
@@ -353,8 +401,8 @@ mod tests {
 
         use cosmic::iced::advanced::subscription::{Hasher, into_recipes};
 
-        use crate::app::DaemonMessage;
         use crate::app::testing::TestApplet;
+        use crate::app::{DaemonMessage, Message};
         use crate::features::Feature::{Stt, Tts};
 
         fn identities(applet: &TestApplet) -> Vec<u64> {
@@ -404,6 +452,116 @@ mod tests {
 
             applet.daemon(Tts, DaemonMessage::SpeechProgress { spoken_ms: 40 });
             assert_eq!(count(&applet), 3, "speaking");
+        }
+
+        /// Turning the live transcript on restarts the events with the words'
+        /// topic and the wider scopes: the token from before can't read
+        /// them, and a running stream keeps the topics it opened with.
+        /// Turning it off restarts them without.
+        #[test]
+        fn turning_the_transcript_on_or_off_restarts_the_events() {
+            let mut applet = TestApplet::new(&[Stt]);
+            let off = identities(&applet);
+
+            applet.send(Message::SetLiveTranscript(true));
+            let on = identities(&applet);
+            let restarted = off.iter().filter(|id| !on.contains(id)).count();
+            assert_eq!(restarted, 1, "only the events restart");
+            assert_eq!(
+                applet
+                    .applet
+                    .events_subscription_id(applet.link(Stt))
+                    .topics,
+                Stt.topics(true)
+            );
+            assert_eq!(
+                applet
+                    .applet
+                    .events_subscription_id(applet.link(Stt))
+                    .scopes,
+                Stt.scopes(true)
+            );
+
+            applet.send(Message::SetLiveTranscript(false));
+            assert_eq!(identities(&applet), off);
+        }
+
+        /// Another applet's popup turning it on reaches this one through the
+        /// settings file, and restarts its events the same.
+        #[test]
+        fn another_applets_toggle_restarts_the_events_too() {
+            let mut applet = TestApplet::new(&[Stt]);
+            let off = identities(&applet);
+            let mut theirs = applet.config().clone();
+            theirs.visualization.live_transcript = true;
+
+            applet.send(Message::SettingsChanged(theirs));
+
+            assert_ne!(identities(&applet), off);
+            assert_eq!(
+                applet
+                    .applet
+                    .events_subscription_id(applet.link(Stt))
+                    .topics,
+                Stt.topics(true)
+            );
+        }
+
+        /// A half never draws the words, so it never subscribes to them; it
+        /// asks for the same token as the others, though, so that whichever
+        /// process asks first gets one that serves them all.
+        #[test]
+        fn a_half_asks_for_the_wider_token_but_not_for_the_words() {
+            use crate::models::theme::VisualizationSide::{Left, Right};
+            for side in [Left, Right] {
+                let mut applet = TestApplet::with_side(&[Stt], side.clone());
+                applet.send(Message::SetLiveTranscript(true));
+                let id = applet.applet.events_subscription_id(applet.link(Stt));
+                assert_eq!(id.topics, Stt.topics(false), "{side:?}");
+                assert_eq!(id.scopes, Stt.scopes(true), "{side:?}");
+            }
+        }
+
+        /// Down a side panel there is no room for a line of text.
+        #[test]
+        fn a_vertical_panel_does_not_subscribe_to_the_words() {
+            let mut applet = TestApplet::new(&[Stt]);
+            applet.applet.core.applet.anchor =
+                cosmic::applet::cosmic_panel_config::PanelAnchor::Left;
+            applet.send(Message::SetLiveTranscript(true));
+            let id = applet.applet.events_subscription_id(applet.link(Stt));
+            assert_eq!(id.topics, Stt.topics(false));
+        }
+
+        /// The ticker's frames run only while something changes on the
+        /// panel's line: words fading in, the line moving over, or words
+        /// still tentative, which settle in time.
+        #[test]
+        fn the_ticker_tick_runs_only_while_the_line_changes() {
+            let mut applet = TestApplet::new(&[Stt]);
+            applet
+                .send(Message::SetLiveTranscript(true))
+                .connect(Stt)
+                .daemon(Stt, DaemonMessage::RecordingState(true));
+            let recording = count(&applet);
+
+            applet.daemon(
+                Stt,
+                DaemonMessage::PartialTranscript {
+                    text: "hello there".into(),
+                    source: crate::models::transcript::PreviewSource::Stream,
+                },
+            );
+            assert_eq!(count(&applet), recording + 1);
+
+            let start = cosmic::iced::time::Instant::now();
+            let after = |ms| Message::TickerTick(start + std::time::Duration::from_millis(ms));
+            // Faded in, still tentative: a slower tick, for them to settle.
+            applet.send(after(500));
+            assert_eq!(count(&applet), recording + 1);
+            // Settled, and come up to full strength.
+            applet.send(after(5000)).send(after(6000));
+            assert_eq!(count(&applet), recording);
         }
 
         /// The Retry button's forced re-authorization bumps the product's

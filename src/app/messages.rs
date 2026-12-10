@@ -11,6 +11,7 @@ use crate::models::{
     palette::ColorPalette,
     state::Page,
     theme::{VisualizationTheme, WorkingAnimationTheme},
+    transcript::PreviewSource,
 };
 
 #[derive(Debug, Clone)]
@@ -49,6 +50,11 @@ pub enum Message {
     SetShowIcon(bool),
     SetIconAlignmentEntity(Entity),
     SetShowVisualizations(bool),
+    /// Show dictation's words in place of its visualization, or stop.
+    SetLiveTranscript(bool),
+    /// Time passed while words on the live transcript fade in, firm up or
+    /// move over.
+    TickerTick(Instant),
     /// The settings file changed: another applet, or a hand edit, saved it.
     SettingsChanged(AppletConfig),
     /// Animation frame tick while a product works (drives the working animation).
@@ -76,6 +82,13 @@ pub enum DaemonMessage {
     TranscribingStarted,
     /// Speech to text's `transcribing_stopped`: decode and typing are over.
     TranscribingStopped,
+    /// Speech to text's `partial_stt`: a preview of the take's words.
+    PartialTranscript {
+        text: String,
+        source: PreviewSource,
+    },
+    /// Speech to text's `final_stt`: the take's words, as typed.
+    FinalTranscript(String),
     /// Text to speech's `speaking_state`.
     SpeakingState(bool),
     /// Text to speech's `speech_progress`.
